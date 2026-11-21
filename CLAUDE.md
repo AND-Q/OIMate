@@ -80,3 +80,31 @@ This file provides guidance to Claude Code (claude.ai/code) and other coding age
 ## 参考源码目录（`Reference/`）
 - `Reference/` 目录下的外部项目源码（`claude-code`、`dsh`、`pi`、`openclaw`、`hermes`）**仅作源码阅读与架构参考**，禁止安装依赖、构建、测试或运行其中的任何代码。
 
+## 当前已落地架构（M1）
+
+依赖方向严格自上而下（`tests/test_loop_integration.py::test_layer_dependency_boundaries` 强制校验）：
+
+- **L0 `src/oimate/providers/`**：模型协议适配层（与 L1 独立）
+  - `base.py`：`ModelAdapter` 协议、`Message`、`ToolCall`、`ToolSpec`、`TokenUsage`（`input_tokens` 含缓存）
+  - `openai_compat.py`：OpenAI 兼容流式适配，统一归一化 `prompt_tokens_details.cached_tokens` 与 `prompt_cache_hit_tokens`，支持 `reasoning_content` 同轮回传与跨用户轮次裁剪
+  - `mock.py`：确定性脚本化 `MockModelAdapter`
+- **L1 `src/oimate/tools/`**：无状态工具层（不感知会话，不依赖 L0/L2/L3）
+  - `base.py`：`Tool` 协议、`ToolContext`、`ToolResult`、按名称字典序输出的 `ToolRegistry`
+  - `filesystem.py`：`read_file`
+  - `shell.py`：`shell`（异步进程组超时清理）
+- **L2 `src/oimate/session/`, `policy/`, `core/`**：核心 Harness 运行时（零 UI/`rich`/`prompt_toolkit` 依赖）
+  - `session/events.py` & `store.py`：Append-only JSONL 会话存储（`~/.oimate/sessions/<id>.jsonl`，支持 `OIMATE_HOME` 覆盖）与 `SessionStore.open` 恢复
+  - `policy/gatekeeper.py`：`allow / ask / deny` 审批与危险 shell 命令硬拦截；"本会话总是允许"仅存进程内存，`resume` 后重置
+  - `core/context.py`：不读磁盘的纯函数消息投影 `project_messages`、静态前缀哈希 `compute_prefix_hash`、动态 `runtime_context` 固化
+  - `core/loop.py`：`AgentLoop` 主循环、事件流 `HarnessEvent`、`tool_call` 与 `tool_result` 严格成对（含拒绝/错误/取消补写）
+- **L3 `src/oimate/ui/`, `cli.py`**：交互与入口层
+  - `ui/terminal.py`：`rich` + `prompt_toolkit` 流式终端、HITL 审批（`y/a/n`）、`/help` `/usage` `/exit`
+  - `cli.py`：`oimate` / `oimate chat` / `oimate resume [session_id]`
+- **配置 `src/oimate/config.py`**：读取 `~/.oimate/config.toml`（`tomllib`）+ 环境变量（`OIMATE_HOME`、`OIMATE_BASE_URL`、`OIMATE_MODEL`、`OIMATE_API_KEY_ENV`）+ CLI 参数；API Key 仅从环境变量读取。
+
+## 开发与验证命令
+
+- 运行测试：`uv run pytest -v`
+- 代码检查：`uv run ruff check .`
+- 启动对话：`uv run oimate`（或 `uv run oimate resume [session_id]`）
+

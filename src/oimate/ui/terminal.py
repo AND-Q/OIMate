@@ -1,0 +1,205 @@
+"""Minimal streaming terminal UI (Layer 3 — consumes HarnessEvent stream only)."""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import json
+
+from prompt_toolkit import PromptSession
+from prompt_toolkit.history import InMemoryHistory
+from rich.console import Console
+from rich.markup import escape as escape_markup
+from rich.panel import Panel
+from rich.text import Text
+
+from oimate.core.loop import (
+    AgentLoop,
+    AssistantDoneEvent,
+    ReasoningDeltaEvent,
+    TextDeltaEvent,
+    ToolApprovalEvent,
+    ToolFinishEvent,
+    ToolStartEvent,
+    TurnDoneEvent,
+    TurnErrorEvent,
+)
+from oimate.policy.gatekeeper import ApprovalRequest, ApprovalResponse
+from oimate.providers.base import TokenUsage
+from oimate.session.events import AssistantMessageEvent, UserMessageEvent
+
+
+def _format_usage(usage: TokenUsage) -> str:
+    hit_pct = usage.cache_hit_rate * 100.0
+    return (
+        f"in={usage.input_tokens:,} "
+        f"cached={usage.cache_read_tokens:,} ({hit_pct:.1f}%) "
+        f"out={usage.output_tokens:,}"
+    )
+
+
+def _preview_text(text: str, max_lines: int = 4, max_chars: int = 300) -> str:
+    lines = text.splitlines()
+    clipped = "\n".join(lines[:max_lines])
+    if len(clipped) > max_chars:
+        clipped = clipped[:max_chars] + "..."
+    elif len(lines) > max_lines:
+        clipped += f"\n... ({len(lines) - max_lines} more lines)"
+    return clipped
+
+
+class TerminalUI:
+    """Rich + prompt_toolkit interactive shell over AgentLoop."""
+
+    def __init__(self, console: Console | None = None) -> None:
+        self.console = console or Console()
+        self._input_session: PromptSession[str] = PromptSession(history=InMemoryHistory())
+        self._approval_session: PromptSession[str] = PromptSession()
+
+    async def approve(self, req: ApprovalRequest) -> ApprovalResponse:
+        """Interactive HITL approval callback injected into Gatekeeper."""
+        args_pretty = json.dumps(req.arguments, ensure_ascii=False, indent=2)
+        body = Text()
+        body.append(f"Tool: {req.tool_name}\n", style="bold yellow")
+        body.append(f"Reason: {req.reason}\n", style="dim")
+        body.append(args_pretty)
+        self.console.print(Panel(body, title="Approval Required", border_style="yellow"))
+
+        while True:
+            raw = (
+                await self._approval_session.prompt_async(
+                    "Allow? [y] once / [a] session / [n] deny > "
+                )
+            ).strip().lower()
+            if raw in ("y", "yes", "once"):
+                return "once"
+            if raw in ("a", "always", "session"):
+                return "session"
+            if raw in ("n", "no", "deny", ""):
+                return "deny"
+            self.console.print("[dim]Please enter y, a, or n.[/dim]")
+
+    async def run(self, loop: AgentLoop, *, resumed: bool = False) -> None:
+        start_ev = loop.ensure_started()
+        mode_label = "Resumed session" if resumed else "New session"
+        self.console.print(
+            Panel(
+                f"[bold]OIMate[/bold]  ({mode_label})\n"
+                f"Session:   [cyan]{start_ev.session_id}[/cyan]\n"
+                f"Model:     [green]{start_ev.model}[/green]\n"
+                f"Workspace: {start_ev.workspace}\n"
+                f"Prefix:    [dim]{start_ev.prefix_hash}[/dim]\n"
+                f"Commands:  [dim]/help  /usage  /exit[/dim]",
+                border_style="blue",
+            )
+        )
+
+        if resumed:
+            self._print_resume_summary(loop)
+
+        while True:
+            try:
+                user_text = (await self._input_session.prompt_async("\n> ")).strip()
+            except (EOFError, KeyboardInterrupt):
+                self._print_goodbye(start_ev.session_id)
+                return
+
+            if not user_text:
+                continue
+
+            if user_text.startswith("/"):
+                if self._handle_slash_command(user_text, loop, start_ev.session_id):
+                    return
+                continue
+
+            turn_task = asyncio.create_task(self._run_single_turn(loop, user_text))
+            try:
+                await turn_task
+            except (KeyboardInterrupt, asyncio.CancelledError):
+                turn_task.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await turn_task
+                self.console.print(
+                    "\n[yellow][Turn interrupted — session state preserved][/yellow]"
+                )
+            except Exception as exc:
+                self.console.print(f"\n[bold red]Error:[/bold red] {exc}")
+
+    def _print_resume_summary(self, loop: AgentLoop) -> None:
+        events = loop.store.events
+        user_turns = sum(1 for e in events if isinstance(e, UserMessageEvent))
+        asst_turns = sum(1 for e in events if isinstance(e, AssistantMessageEvent))
+        self.console.print(
+            f"[dim]Loaded {len(events)} events ({user_turns} user / {asst_turns} assistant). "
+            f"Cumulative usage: {_format_usage(loop.session_usage())}[/dim]"
+        )
+
+    def _handle_slash_command(self, cmd: str, loop: AgentLoop, session_id: str) -> bool:
+        verb = cmd.split()[0].lower()
+        if verb in ("/exit", "/quit"):
+            self._print_goodbye(session_id)
+            return True
+        if verb == "/help":
+            self.console.print(
+                "[bold]Commands:[/bold]\n"
+                "  /help   Show this help message\n"
+                "  /usage  Show cumulative token & prefix cache stats\n"
+                "  /exit   Exit OIMate (resume later with `oimate resume`)"
+            )
+            return False
+        if verb == "/usage":
+            self.console.print(f"[cyan]Session usage:[/cyan] {_format_usage(loop.session_usage())}")
+            return False
+        self.console.print(f"[yellow]Unknown command: {verb}[/yellow] (try /help)")
+        return False
+
+    def _print_goodbye(self, session_id: str) -> None:
+        self.console.print(f"\n[dim]Bye! Resume anytime with: oimate resume {session_id}[/dim]")
+
+    async def _run_single_turn(self, loop: AgentLoop, user_text: str) -> None:
+        in_reasoning = False
+        printed_text = False
+
+        async for event in loop.run_turn(user_text):
+            if isinstance(event, ReasoningDeltaEvent):
+                if not in_reasoning:
+                    self.console.print("\n[dim italic]thinking:[/dim italic] ", end="")
+                    in_reasoning = True
+                self.console.print(event.text, style="dim italic", end="", markup=False)
+            elif isinstance(event, TextDeltaEvent):
+                if in_reasoning:
+                    self.console.print()
+                    in_reasoning = False
+                if not printed_text:
+                    self.console.print()
+                    printed_text = True
+                self.console.print(event.text, end="", markup=False)
+            elif isinstance(event, AssistantDoneEvent):
+                if in_reasoning or printed_text:
+                    self.console.print()
+                in_reasoning = False
+                printed_text = False
+            elif isinstance(event, ToolStartEvent):
+                args_compact = escape_markup(json.dumps(event.arguments, ensure_ascii=False))
+                self.console.print(
+                    f"[bold cyan]⚙ {escape_markup(event.tool_name)}[/bold cyan] "
+                    f"[dim]{args_compact}[/dim]"
+                )
+            elif isinstance(event, ToolApprovalEvent):
+                if event.decision in ("deny", "ask_denied"):
+                    self.console.print(
+                        f"  [red]✗ {event.decision}: {escape_markup(event.reason)}[/red]"
+                    )
+            elif isinstance(event, ToolFinishEvent):
+                style = "red" if event.is_error else "green"
+                preview = escape_markup(_preview_text(event.content))
+                self.console.print(
+                    f"  [{style}]→ {event.status} ({event.duration_ms}ms)[/{style}]\n"
+                    f"[dim]{preview}[/dim]",
+                )
+            elif isinstance(event, TurnErrorEvent):
+                self.console.print(f"[bold red]⚠ {event.code}:[/bold red] {event.message}")
+            elif isinstance(event, TurnDoneEvent):
+                self.console.print(
+                    f"[dim]── steps={event.steps} | {_format_usage(event.usage)} ──[/dim]"
+                )
