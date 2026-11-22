@@ -1,4 +1,4 @@
-"""L0 模型适配器的用量归一化、消息序列化与流式响应测试。"""
+"""测试 L0 模型适配器的用量统计统一、消息序列化和流式分片组装。"""
 
 from __future__ import annotations
 
@@ -98,7 +98,7 @@ def test_serialize_messages_prunes_old_reasoning_and_keeps_in_turn_reasoning() -
     serialized = serialize_messages(msgs)
     assert "reasoning_content" not in serialized[2]
     assert serialized[4]["reasoning_content"] == "current tool thinking"
-    # 验证序列化后的工具参数键按字典序稳定排列。
+    # 工具调用的参数键应按字母序排列，确保每次序列化结果一致。
     assert serialized[4]["tool_calls"][0]["function"]["arguments"] == '{"a": 1, "b": 2}'
 
 

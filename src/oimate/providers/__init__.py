@@ -1,4 +1,4 @@
-"""L0 模型协议适配层（OpenAI 兼容接口与 Mock 适配器）。"""
+"""L0 模型接入层，包含 OpenAI 兼容适配器与测试用 Mock 适配器。"""
 
 from oimate.providers.base import (
     Message,

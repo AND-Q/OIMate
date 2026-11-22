@@ -1,4 +1,4 @@
-"""L3 终端交互界面。"""
+"""L3 终端界面层。"""
 
 from oimate.ui.terminal import TerminalUI
 

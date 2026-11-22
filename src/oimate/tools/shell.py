@@ -14,7 +14,7 @@ MAX_TIMEOUT_S = 300
 
 
 class ShellTool:
-    """在工作区目录内执行 Shell 命令，并提供进程组级别的超时清理保护。"""
+    """在工作区目录内执行 Shell 命令，超时后自动清理整个进程组。"""
 
     name: str = "shell"
     description: str = (

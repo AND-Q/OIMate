@@ -1,4 +1,4 @@
-"""OIMate 配置加载模块（~/.oimate/config.toml + 环境变量 + CLI 覆盖）。"""
+"""加载 OIMate 配置，读取 ~/.oimate/config.toml 并支持环境变量与 CLI 参数覆盖。"""
 
 from __future__ import annotations
 
@@ -10,7 +10,7 @@ from pydantic import BaseModel, Field
 
 
 class PolicyConfig(BaseModel):
-    """工具权限的默认策略与覆盖规则。"""
+    """工具权限策略配置，包含默认白名单、黑名单与危险命令拦截规则。"""
 
     allow_tools: list[str] = Field(default_factory=list)
     deny_tools: list[str] = Field(default_factory=list)
@@ -18,7 +18,7 @@ class PolicyConfig(BaseModel):
 
 
 class Config(BaseModel):
-    """OIMate 运行时配置（API Key 仅从环境变量读取）。"""
+    """OIMate 运行时配置，API Key 只从环境变量读取，不落盘保存。"""
 
     oimate_home: Path = Field(default_factory=lambda: Path.home() / ".oimate")
     base_url: str = "https://api.openai.com/v1"
@@ -44,7 +44,7 @@ class Config(BaseModel):
         return self.oimate_home / "skills"
 
     def resolve_api_key(self) -> str:
-        """从已配置的环境变量中读取 API Key。"""
+        """按配置中的变量名从环境变量读取 API Key。"""
         key = os.environ.get(self.api_key_env, "").strip()
         if not key:
             raise RuntimeError(
@@ -55,6 +55,7 @@ class Config(BaseModel):
 
 
 def resolve_oimate_home() -> Path:
+    """解析 OIMate 数据根目录，优先使用 OIMATE_HOME 环境变量，否则回退到 ~/.oimate。"""
     raw = os.environ.get("OIMATE_HOME", "").strip()
     return Path(raw).expanduser().resolve() if raw else (Path.home() / ".oimate")
 
@@ -66,7 +67,7 @@ def load_config(
     base_url_override: str | None = None,
     api_key_env_override: str | None = None,
 ) -> Config:
-    """从 <oimate_home>/config.toml 加载配置，并依次应用环境变量与 CLI 覆盖。"""
+    """读取 <oimate_home>/config.toml，并按“环境变量 → CLI 参数”顺序覆盖。"""
     home = oimate_home.expanduser().resolve() if oimate_home else resolve_oimate_home()
     config_path = home / "config.toml"
 
@@ -77,7 +78,7 @@ def load_config(
     if config_path.is_file():
         with config_path.open("rb") as f:
             raw_toml = tomllib.load(f)
-        # 同时支持扁平顶层键与嵌套的 [model] / [runtime] / [policy] 表。
+        # 兼容扁平顶层键与嵌套的 [model] / [runtime] / [policy] 分组写法。
         model_tbl = raw_toml.get("model")
         if isinstance(model_tbl, dict):
             for k in ("base_url", "model", "api_key_env", "context_window", "temperature"):
@@ -110,7 +111,7 @@ def load_config(
         if isinstance(raw_toml.get("model_env"), str):
             model_env_name = raw_toml["model_env"].strip()
 
-    # 若未被 OIMATE_* 环境变量或 CLI 参数覆盖，则解析配置中声明的 *_env 指针。
+    # 解析配置中指定的 *_env 间接环境变量，若已被 OIMATE_* 或 CLI 参数覆盖则跳过。
     if base_url_env_name and not base_url_override and not os.environ.get("OIMATE_BASE_URL"):
         val = os.environ.get(base_url_env_name, "").strip()
         if not val:
@@ -124,7 +125,7 @@ def load_config(
             raise RuntimeError(f"Model not found in environment variable '{model_env_name}'.")
         data["model"] = val
 
-    # 环境变量覆盖（便于在不修改 config.toml 的情况下快速切换）。
+    # 环境变量覆盖，方便临时切换模型或地址而无需改 config.toml。
     if env_base_url := os.environ.get("OIMATE_BASE_URL", "").strip():
         data["base_url"] = env_base_url
     if env_model := os.environ.get("OIMATE_MODEL", "").strip():
@@ -132,7 +133,7 @@ def load_config(
     if env_key_name := os.environ.get("OIMATE_API_KEY_ENV", "").strip():
         data["api_key_env"] = env_key_name
 
-    # CLI 参数覆盖拥有最高优先级。
+    # CLI 命令行参数优先级最高。
     if base_url_override:
         data["base_url"] = base_url_override
     if model_override:

@@ -1,4 +1,4 @@
-"""L1 工具协议、返回结果类型以及按名称字典序排序的注册表。"""
+"""L1 工具层协议、返回结果类型与按名称排序的工具注册表。"""
 
 from __future__ import annotations
 
@@ -12,7 +12,7 @@ ToolStatus = Literal["ok", "error", "denied", "timeout", "cancelled"]
 
 @dataclass(frozen=True)
 class ToolContext:
-    """提供给 L1 工具的无状态执行上下文。"""
+    """传给 L1 工具的无状态执行上下文，包含工作目录与超时配置。"""
 
     workspace: Path
     shell_timeout_s: int = 60
@@ -20,7 +20,7 @@ class ToolContext:
 
 @dataclass(frozen=True)
 class ToolResult:
-    """返回给 L2 层的原始工具执行结果。"""
+    """工具执行完返回给上层的原始结果。"""
 
     content: str
     is_error: bool = False
@@ -28,7 +28,7 @@ class ToolResult:
 
 
 class Tool(Protocol):
-    """所有 L1 工具需实现的协议。"""
+    """所有 L1 工具必须实现的统一接口。"""
 
     name: str
     description: str
@@ -39,7 +39,7 @@ class Tool(Protocol):
 
 
 class ToolRegistry:
-    """按工具名称字典序暴露工具的注册表，保证工具列表顺序确定。"""
+    """工具注册表：始终按工具名称字母序输出，避免工具顺序变化破坏 KV Cache。"""
 
     def __init__(self, tools: list[Tool] | None = None) -> None:
         self._tools: dict[str, Tool] = {}

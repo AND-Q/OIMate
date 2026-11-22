@@ -1,4 +1,4 @@
-"""M1 AgentLoop 集成测试：多步工具调用、会话恢复、拒绝与取消回填。"""
+"""AgentLoop 集成测试：多步工具调用、恢复会话、拒绝授权与中断补写。"""
 
 from __future__ import annotations
 
@@ -78,7 +78,7 @@ async def test_agent_loop_multi_step_read_shell_and_resume(tmp_path: Path) -> No
     )
     assert done[0].usage.prompt_tokens == 450
 
-    # 验证全部 3 次 LLM 调用中静态前缀哈希保持字节级一致。
+    # 检查连续 3 次模型调用中，系统提示词与工具定义的静态前缀哈希完全没变。
     start_ev = store.events[0]
     assert isinstance(start_ev, SessionStartEvent)
     hashes = {
@@ -87,7 +87,7 @@ async def test_agent_loop_multi_step_read_shell_and_resume(tmp_path: Path) -> No
     }
     assert hashes == {start_ev.prefix_hash}
 
-    # 从磁盘恢复会话并执行第二轮对话。
+    # 从磁盘重新打开会话并继续下一轮对话。
     reopened = SessionStore.open(cfg.sessions_dir, store.session_id)
     provider2 = MockModelAdapter(
         [
@@ -107,7 +107,7 @@ async def test_agent_loop_multi_step_read_shell_and_resume(tmp_path: Path) -> No
     )
     emitted2 = [ev async for ev in loop2.run_turn("What did we check?")]
     assert any(isinstance(ev, TurnDoneEvent) for ev in emitted2)
-    # 恢复后的请求必须包含上一会话中的工具返回结果。
+    # 恢复后发给模型的请求里，必须包含上一轮工具的执行结果。
     sent_msgs = provider2.recorded_requests[0].messages
     assert any("OIMate M1 works!" in m.content for m in sent_msgs if m.role == "tool")
     assert any("verified" in m.content for m in sent_msgs if m.role == "tool")
@@ -191,7 +191,7 @@ async def test_agent_loop_cancellation_backfills_all_pending_tool_results(tmp_pa
     with pytest.raises(asyncio.CancelledError):
         await task
 
-    # 从磁盘重新加载：c1 与 c2 必须都已成对补写 cancelled 状态的 ToolResultEvent。
+    # 重读磁盘日志：c1 和 c2 都必须已成对补写 cancelled 状态的 ToolResultEvent。
     reopened = SessionStore.open(cfg.sessions_dir, store.session_id)
     asst_calls = [
         tc.id
@@ -205,14 +205,14 @@ async def test_agent_loop_cancellation_backfills_all_pending_tool_results(tmp_pa
     assert all(
         e.status == "cancelled" for e in reopened.events if isinstance(e, ToolResultEvent)
     )
-    # 投影后的消息列表中必须包含合法的 tool_call -> tool 成对结构。
+    # 重新拼装出的消息里，tool_call 和 tool 结果必须一一配对。
     projected = project_messages(reopened.events)
     tool_msgs = [m for m in projected if m.role == "tool"]
     assert [m.tool_call_id for m in tool_msgs] == ["c1", "c2"]
 
 
 def test_layer_dependency_boundaries() -> None:
-    """强制校验架构分层边界：L1 独立于 L0/L2/L3；L2 对 UI/rich/prompt_toolkit 零依赖。"""
+    """检查各层依赖边界：L1 不能依赖 L0/L2/L3；L2 不能导入 ui、rich 或 prompt_toolkit。"""
     src_root = Path(__file__).resolve().parent.parent / "src" / "oimate"
 
     def imported_modules(py_file: Path) -> set[str]:

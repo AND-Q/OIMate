@@ -1,4 +1,4 @@
-"""用于确定性单元测试与集成测试的脚本化 MockModelAdapter。"""
+"""测试用的脚本化 Mock 模型适配器，按预设轮次固定返回以便稳定回放。"""
 
 from __future__ import annotations
 
@@ -20,7 +20,7 @@ from oimate.providers.base import (
 
 @dataclass
 class MockTurn:
-    """MockModelAdapter 返回的单轮脚本化 LLM 响应。"""
+    """MockModelAdapter 单次调用返回的预设回复内容。"""
 
     content: str = ""
     reasoning: str | None = None
@@ -38,12 +38,14 @@ class MockTurn:
 
 @dataclass
 class RecordedRequest:
+    """记录 MockModelAdapter 每次调用实际收到的消息与工具列表。"""
+
     messages: list[Message]
     tools: list[ToolSpec]
 
 
 class MockModelAdapter:
-    """确定性 ModelAdapter：按脚本回放各轮响应，并记录实际请求入参。"""
+    """按预设脚本逐轮返回响应，并记录每次收到的请求，用于单元测试与集成测试。"""
 
     def __init__(self, turns: list[MockTurn], *, model: str = "mock-model") -> None:
         self.model = model

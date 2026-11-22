@@ -1,4 +1,4 @@
-"""L0 模型协议适配层的基础协议与归一化数据类型。"""
+"""L0 模型接入层的基础协议与通用数据结构，用于屏蔽不同厂商的接口差异。"""
 
 from __future__ import annotations
 
@@ -9,10 +9,10 @@ from pydantic import BaseModel, Field
 
 
 class TokenUsage(BaseModel):
-    """跨模型提供商的归一化 Token 用量统计。
+    """跨模型厂商的 Token 用量统计。
 
-    输入侧拆分为互斥三桶：`uncached_input_tokens`、`cache_read_tokens`、
-    `cache_write_tokens`，避免费用估算重复计费；总输入通过 `prompt_tokens`
+    输入侧拆分为互斥的三个字段：`uncached_input_tokens`、`cache_read_tokens`、
+    `cache_write_tokens`，避免算费用时重复计数；总输入通过 `prompt_tokens`
     属性汇总，并作为 `cache_hit_rate` 的统一分母。
     """
 
@@ -46,7 +46,7 @@ class TokenUsage(BaseModel):
 
 
 class ToolCall(BaseModel):
-    """模型请求的单次工具调用。"""
+    """模型请求执行的一次工具调用，包含调用 ID、工具名和参数。"""
 
     id: str
     name: str
@@ -54,7 +54,7 @@ class ToolCall(BaseModel):
 
 
 class ToolSpec(BaseModel):
-    """暴露给模型的工具 JSON Schema 定义。"""
+    """发给模型的工具 JSON Schema 定义，告诉模型有哪些工具及参数格式。"""
 
     name: str
     description: str
@@ -62,7 +62,7 @@ class ToolSpec(BaseModel):
 
 
 class Message(BaseModel):
-    """传递给 ModelAdapter 的归一化对话消息。"""
+    """发给模型 API 的单条标准对话消息，屏蔽不同厂商的格式差异。"""
 
     role: Literal["system", "user", "assistant", "tool"]
     content: str = ""
@@ -73,7 +73,7 @@ class Message(BaseModel):
 
 
 class ModelResponse(BaseModel):
-    """单次 LLM 调用最终汇总的助手响应。"""
+    """模型返回的单次完整回复，在流式输出结束后拼装正文、思考过程、工具调用和用量。"""
 
     content: str = ""
     reasoning: str | None = None
@@ -83,16 +83,22 @@ class ModelResponse(BaseModel):
 
 
 class TextDeltaChunk(BaseModel):
+    """模型流式输出的正文增量片段。"""
+
     kind: Literal["text_delta"] = "text_delta"
     text: str
 
 
 class ReasoningDeltaChunk(BaseModel):
+    """模型流式输出的思考过程增量片段。"""
+
     kind: Literal["reasoning_delta"] = "reasoning_delta"
     text: str
 
 
 class ResponseDoneChunk(BaseModel):
+    """流式输出结束信号，附带拼装好的完整 ModelResponse。"""
+
     kind: Literal["done"] = "done"
     response: ModelResponse
 
@@ -101,7 +107,7 @@ StreamChunk = TextDeltaChunk | ReasoningDeltaChunk | ResponseDoneChunk
 
 
 class ModelAdapter(Protocol):
-    """所有 L0 模型适配器需实现的协议。"""
+    """所有 L0 模型适配器都要实现的统一接口协议。"""
 
     model: str
 

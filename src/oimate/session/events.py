@@ -1,4 +1,4 @@
-"""基于事件溯源的会话事件模式定义（Append-only 单一事实来源）。"""
+"""会话日志的事件结构定义，所有对话与工具执行记录只追加写入。"""
 
 from __future__ import annotations
 
@@ -21,6 +21,8 @@ class _BaseEvent(BaseModel):
 
 
 class SessionStartEvent(_BaseEvent):
+    """会话首条事件，记录工作区、模型与冻结的静态前缀信息。"""
+
     type: Literal["session_start"] = "session_start"
     session_id: str
     workspace: str
@@ -31,12 +33,16 @@ class SessionStartEvent(_BaseEvent):
 
 
 class UserMessageEvent(_BaseEvent):
+    """用户输入事件，附带本轮固化的运行环境上下文。"""
+
     type: Literal["user_message"] = "user_message"
     content: str
     runtime_context: str = ""
 
 
 class AssistantMessageEvent(_BaseEvent):
+    """助手单次响应事件，记录回复文本、思考过程、工具调用与 Token 用量。"""
+
     type: Literal["assistant_message"] = "assistant_message"
     content: str = ""
     reasoning: str | None = None
@@ -46,6 +52,8 @@ class AssistantMessageEvent(_BaseEvent):
 
 
 class ApprovalEvent(_BaseEvent):
+    """Gatekeeper 对工具调用的权限判定记录。"""
+
     type: Literal["approval"] = "approval"
     call_id: str
     tool_name: str
@@ -55,6 +63,8 @@ class ApprovalEvent(_BaseEvent):
 
 
 class ToolResultEvent(_BaseEvent):
+    """工具执行结果事件，按 call_id 与工具调用成对记录。"""
+
     type: Literal["tool_result"] = "tool_result"
     call_id: str
     tool_name: str
@@ -66,6 +76,8 @@ class ToolResultEvent(_BaseEvent):
 
 
 class CompactionEvent(_BaseEvent):
+    """上下文压缩点事件，记录压缩后的历史摘要与新起点。"""
+
     type: Literal["compaction"] = "compaction"
     summary: str
     compacted_through_seq: int
@@ -76,6 +88,8 @@ class CompactionEvent(_BaseEvent):
 
 
 class ErrorEvent(_BaseEvent):
+    """运行过程中发生的可恢复或不可恢复错误事件。"""
+
     type: Literal["error"] = "error"
     code: str
     message: str
@@ -97,4 +111,5 @@ _EVENT_ADAPTER: TypeAdapter[SessionEvent] = TypeAdapter(SessionEvent)
 
 
 def parse_session_event(raw_line: str) -> SessionEvent:
+    """将单行 JSONL 文本反序列化为对应的 SessionEvent 实例。"""
     return _EVENT_ADAPTER.validate_json(raw_line)

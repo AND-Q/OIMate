@@ -1,4 +1,4 @@
-"""M1 工具（read_file、shell）与 Gatekeeper 策略规则测试。"""
+"""测试 M1 工具 read_file、shell 与 Gatekeeper 权限策略。"""
 
 from __future__ import annotations
 
@@ -62,28 +62,28 @@ async def test_gatekeeper_rules_and_session_approval_scope() -> None:
 
     gk = Gatekeeper(PolicyConfig(), approval_callback=approve_session)
 
-    # 只读工具默认自动放行，不触发人工确认。
+    # 只读工具默认自动放行，不弹窗确认。
     d_read = await gk.authorize(call_id="c1", tool=read_tool, arguments={"path": "a.txt"})
     assert d_read.permitted and d_read.decision == "allow"
     assert len(prompts) == 0
 
-    # 首次调用 shell 会触发审批提示，用户选择“本会话总是允许”（session）。
+    # 首次调用 shell 弹窗询问，用户选择 session 允许本会话复用。
     d_sh1 = await gk.authorize(call_id="c2", tool=shell_tool, arguments={"command": "echo hi"})
     assert d_sh1.permitted and d_sh1.decision == "ask_approved" and d_sh1.scope == "session"
     assert len(prompts) == 1
 
-    # 同一进程内第二次调用 shell 复用会话级授权，不再重复提示。
+    # 同一进程内再次调用 shell 直接复用会话授权，不再弹窗。
     d_sh2 = await gk.authorize(call_id="c3", tool=shell_tool, arguments={"command": "pwd"})
     assert d_sh2.permitted and d_sh2.scope == "session"
     assert len(prompts) == 1
 
-    # 即使已获得会话级授权，危险命令依然会被硬拦截。
+    # 即使选过“本会话总是允许”，危险命令依然会被硬拦截。
     d_danger = await gk.authorize(
         call_id="c4", tool=shell_tool, arguments={"command": "rm -rf /"}
     )
     assert not d_danger.permitted and d_danger.decision == "deny"
 
-    # 新建 Gatekeeper 实例（模拟 `oimate resume`）后必须重新触发审批提示。
+    # 模拟 oimate resume 重开会话后新建 Gatekeeper，必须重新弹窗确认。
     gk_resumed = Gatekeeper(PolicyConfig(), approval_callback=approve_session)
     d_sh3 = await gk_resumed.authorize(call_id="c5", tool=shell_tool, arguments={"command": "pwd"})
     assert d_sh3.permitted and len(prompts) == 2

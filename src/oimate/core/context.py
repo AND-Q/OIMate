@@ -1,4 +1,4 @@
-"""L2 确定性事件到消息列表投影及静态前缀哈希计算。"""
+"""L2 上下文组装与静态前缀哈希计算。"""
 
 from __future__ import annotations
 
@@ -28,7 +28,7 @@ Core guidelines:
 
 
 def tool_specs_from_registry(registry: ToolRegistry) -> list[ToolSpec]:
-    """将 L1 工具按确定性顺序转换为 L0 的 ToolSpec 列表。"""
+    """把 L1 工具注册表里的工具按顺序转成传给模型的 ToolSpec 列表。"""
     return [
         ToolSpec(
             name=tool.name,
@@ -40,7 +40,7 @@ def tool_specs_from_registry(registry: ToolRegistry) -> list[ToolSpec]:
 
 
 def compute_prefix_hash(system_prompt: str, tools: list[ToolSpec]) -> str:
-    """对冻结的静态前缀（系统提示词与工具定义）计算确定性 SHA-256 哈希。"""
+    """对固定不变的请求前缀计算短哈希，用来验证系统提示词与工具定义是否稳定。"""
     payload = {
         "system_prompt": system_prompt,
         "tools": [spec.model_dump() for spec in tools],
@@ -50,7 +50,7 @@ def compute_prefix_hash(system_prompt: str, tools: list[ToolSpec]) -> str:
 
 
 def build_runtime_context(workspace: Path) -> str:
-    """为单轮对话生成动态上下文快照，并固化进 UserMessageEvent 中。"""
+    """生成本轮的当前时间与工作目录信息，随 UserMessageEvent 一起固化进日志。"""
     now = datetime.now(UTC).isoformat(timespec="seconds").replace("+00:00", "Z")
     return f"<runtime_context>\ntime_utc: {now}\nworkspace: {workspace}\n</runtime_context>"
 
@@ -62,10 +62,10 @@ def _format_user_content(event: UserMessageEvent) -> str:
 
 
 def project_messages(events: list[SessionEvent]) -> list[Message]:
-    """将历史会话事件纯函数式、确定性地投影为模型适配器所需的 Message 列表。
+    """根据内存中的会话事件列表，直接拼出要发给模型的 messages。
 
-    本函数不读取磁盘。若存在 CompactionEvent 则从最新一次压缩点起投影，
-    否则从首个 SessionStartEvent 起投影，保证回放与恢复时的字节完全一致。
+    不读磁盘；若日志里有 CompactionEvent，就从最新一次压缩点开始拼，
+    否则从第一条 SessionStartEvent 开始，保证重放或恢复会话时输入完全一致。
     """
     if not events:
         return []

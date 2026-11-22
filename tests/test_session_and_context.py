@@ -1,4 +1,4 @@
-"""Append-only JSONL SessionStore 与确定性上下文投影测试。"""
+"""测试只追加写入的 JSONL 会话存储与消息列表拼装。"""
 
 from __future__ import annotations
 

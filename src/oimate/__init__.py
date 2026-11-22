@@ -1,3 +1,3 @@
-"""OIMate：基于极简、可观测 Harness 构建的本地优先 Personal Agent。"""
+"""OIMate：本地优先、轻量透明、可复现的 Personal Agent。"""
 
 __version__ = "0.1.0"

@@ -1,4 +1,4 @@
-"""L2 核心 UI 无关的 Agent 主循环（AgentLoop）。"""
+"""L2 Agent 核心主循环，不依赖任何终端或 UI 代码。"""
 
 from __future__ import annotations
 
@@ -41,16 +41,22 @@ from oimate.tools.base import ToolContext, ToolRegistry
 
 @dataclass(frozen=True)
 class TextDeltaEvent:
+    """流式输出的正文增量事件，供 UI 实时打印。"""
+
     text: str
 
 
 @dataclass(frozen=True)
 class ReasoningDeltaEvent:
+    """流式输出的思考过程增量事件，供 UI 实时打印。"""
+
     text: str
 
 
 @dataclass(frozen=True)
 class AssistantDoneEvent:
+    """单次模型调用结束事件，包含完整响应与本次 Token 用量。"""
+
     content: str
     reasoning: str | None
     tool_calls: list[ToolCall]
@@ -59,6 +65,8 @@ class AssistantDoneEvent:
 
 @dataclass(frozen=True)
 class ToolStartEvent:
+    """工具即将开始执行事件，携带调用 ID、工具名与参数。"""
+
     call_id: str
     tool_name: str
     arguments: dict[str, Any]
@@ -66,6 +74,8 @@ class ToolStartEvent:
 
 @dataclass(frozen=True)
 class ToolApprovalEvent:
+    """Gatekeeper 对当前工具调用的审批结果事件。"""
+
     call_id: str
     tool_name: str
     decision: str
@@ -75,6 +85,8 @@ class ToolApprovalEvent:
 
 @dataclass(frozen=True)
 class ToolFinishEvent:
+    """单次工具调用结束事件，携带输出结果、状态与耗时。"""
+
     call_id: str
     tool_name: str
     content: str
@@ -85,6 +97,8 @@ class ToolFinishEvent:
 
 @dataclass(frozen=True)
 class TurnDoneEvent:
+    """本轮用户对话结束事件，汇总总步数与累计 Token 用量。"""
+
     steps: int
     usage: TokenUsage
     stop_reason: str
@@ -92,6 +106,8 @@ class TurnDoneEvent:
 
 @dataclass(frozen=True)
 class TurnErrorEvent:
+    """本轮对话执行出错事件，携带错误码与说明。"""
+
     code: str
     message: str
 
@@ -109,7 +125,7 @@ HarnessEvent = (
 
 
 class AgentLoop:
-    """基于事件溯源存储的单线程 Gather -> Act -> Verify Agent 运行时。"""
+    """Agent 核心执行循环：按“读取上下文 → 调模型/审批执行工具 → 写回会话日志”的顺序单线程推进。"""
 
     def __init__(
         self,
@@ -132,7 +148,7 @@ class AgentLoop:
         self._tool_specs = tool_specs_from_registry(registry)
 
     def ensure_started(self) -> SessionStartEvent:
-        """若为全新会话，则追加初始 session_start 事件。"""
+        """如果是新会话，先写入第一条 session_start 事件记录元信息。"""
         existing = self.store.events
         if existing:
             first = existing[0]
@@ -152,7 +168,7 @@ class AgentLoop:
         return event
 
     def session_usage(self) -> TokenUsage:
-        """汇总当前会话中已记录的所有助手轮次的 Token 用量。"""
+        """汇总本会话中所有已记录的助手回复所消耗的 Token。"""
         total = TokenUsage()
         for ev in self.store.events:
             if isinstance(ev, AssistantMessageEvent):
@@ -160,7 +176,7 @@ class AgentLoop:
         return total
 
     async def run_turn(self, user_text: str) -> AsyncIterator[HarnessEvent]:
-        """执行单轮用户对话，直至助手给出最终回复、达到 max_steps 或被取消。"""
+        """执行一轮用户对话，直到模型给出最终回复、达到 max_steps 上限或被中断。"""
         self.ensure_started()
         self.store.append(
             UserMessageEvent(
@@ -224,7 +240,7 @@ class AgentLoop:
                 )
                 return
 
-            # 严格保证每个 tool_call 都成对生成对应的 tool_result 事件（核心不变量）。
+            # 保证每个 tool_call 都一定对应一条 tool_result 事件，即使失败或取消也会补写。
             completed_ids: set[str] = set()
             try:
                 for call in response.tool_calls:

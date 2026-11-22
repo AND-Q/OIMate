@@ -1,4 +1,4 @@
-"""L2 基于事件溯源的 Append-only JSONL 会话存储。"""
+"""L2 会话存储层，提供只追加写入的 JSONL 会话日志。"""
 
 from oimate.session.events import (
     ApprovalEvent,

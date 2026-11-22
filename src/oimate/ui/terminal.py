@@ -1,4 +1,4 @@
-"""L3 极简流式终端界面（仅消费 AgentLoop 产出的 HarnessEvent 事件流）。"""
+"""L3 流式终端界面，只订阅 AgentLoop 发出的 HarnessEvent 事件来渲染。"""
 
 from __future__ import annotations
 
@@ -53,7 +53,7 @@ def _preview_text(text: str, max_lines: int = 4, max_chars: int = 300) -> str:
 
 
 class TerminalUI:
-    """基于 Rich 与 prompt_toolkit 的交互式终端界面，驱动 AgentLoop 运行。"""
+    """基于 Rich 和 prompt_toolkit 的命令行交互界面。"""
 
     def __init__(self, console: Console | None = None) -> None:
         self.console = console or Console()
@@ -61,7 +61,7 @@ class TerminalUI:
         self._approval_session: PromptSession[str] = PromptSession()
 
     async def approve(self, req: ApprovalRequest) -> ApprovalResponse:
-        """注入 Gatekeeper 的人机协同（HITL）交互审批回调。"""
+        """供 Gatekeeper 调用的交互式审批弹窗，让用户选择 y 本次、a 本会话或 n 拒绝。"""
         args_pretty = json.dumps(req.arguments, ensure_ascii=False, indent=2)
         body = Text()
         body.append(f"Tool: {req.tool_name}\n", style="bold yellow")
@@ -84,6 +84,7 @@ class TerminalUI:
             self.console.print("[dim]Please enter y, a, or n.[/dim]")
 
     async def run(self, loop: AgentLoop, *, resumed: bool = False) -> None:
+        """启动终端交互主循环，持续读取用户输入并驱动 AgentLoop 执行。"""
         start_ev = loop.ensure_started()
         mode_label = "Resumed session" if resumed else "New session"
         self.console.print(

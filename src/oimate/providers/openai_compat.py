@@ -1,4 +1,4 @@
-"""OpenAI 兼容模型适配器（支持 OpenAI、DeepSeek、Qwen 等）。"""
+"""OpenAI 兼容接口适配器，支持 OpenAI、DeepSeek、Qwen 等常见模型服务。"""
 
 from __future__ import annotations
 
@@ -36,11 +36,11 @@ def _get_attr_or_key(obj: Any, key: str, default: Any = None) -> Any:
 
 
 def normalize_openai_usage(raw_usage: Any) -> TokenUsage:
-    """将 OpenAI / DeepSeek / Qwen 的用量结构归一化为 TokenUsage。
+    """把 OpenAI / DeepSeek / Qwen 返回的用量字段统一转换成 TokenUsage。
 
-    支持两种风格：
-    - OpenAI / Qwen 风格：`prompt_tokens_details.cached_tokens`
-    - DeepSeek 风格：`prompt_cache_hit_tokens`
+    缓存命中字段兼容两种格式：
+    - OpenAI / Qwen：`prompt_tokens_details.cached_tokens`
+    - DeepSeek：`prompt_cache_hit_tokens`
     """
     if raw_usage is None:
         return TokenUsage()
@@ -69,10 +69,10 @@ def normalize_openai_usage(raw_usage: Any) -> TokenUsage:
 
 
 def serialize_messages(messages: list[Message]) -> list[dict[str, Any]]:
-    """将归一化消息列表序列化为 OpenAI Chat Completions 请求体。
+    """把标准 Message 列表转成 OpenAI Chat Completions 接口所需的 JSON 列表。
 
-    仅保留当前用户轮次（最后一条 `user` 消息之后）assistant 消息中的
-    `reasoning_content`，已完成的历史轮次予以裁剪，以符合 DeepSeek 等
+    仅保留当前用户这一轮（最后一条 `user` 消息之后）assistant 消息里的
+    `reasoning_content`，更早轮次的思考过程会裁剪掉，以符合 DeepSeek 等
     推理模型 API 的要求。
     """
     last_user_idx = -1
@@ -123,7 +123,7 @@ def serialize_messages(messages: list[Message]) -> list[dict[str, Any]]:
 
 
 def serialize_tools(tools: list[ToolSpec]) -> list[dict[str, Any]]:
-    """按确定性顺序将 ToolSpec 列表序列化为 OpenAI Chat Completions 工具定义。"""
+    """把工具定义列表转成 OpenAI Chat Completions 接口的 tools 参数格式。"""
     return [
         {
             "type": "function",
@@ -151,7 +151,7 @@ def _parse_tool_arguments(raw: str) -> dict[str, Any]:
 
 
 class OpenAICompatAdapter:
-    """OpenAI 兼容 Chat Completions 接口的流式适配器。"""
+    """基于 OpenAI 兼容 Chat Completions 接口的流式调用适配器。"""
 
     def __init__(
         self,
