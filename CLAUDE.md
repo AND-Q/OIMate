@@ -71,6 +71,7 @@ This file provides guidance to Claude Code (claude.ai/code) and other coding age
   - 每个提交应只包含一项独立且完整的变更。
   - 提交说明和 PR 描述中不要添加 `Co-Authored-By` 等 AI 署名行或生成工具的署名。
 - **代码注释**
+  - 代码注释统一使用中文。
   - 改动代码时，代码注释要和附近的代码（或者同类代码）的语言、语气与密度保持一致。
 
 ---
@@ -78,6 +79,7 @@ This file provides guidance to Claude Code (claude.ai/code) and other coding age
 # 第二部分：OIMate 项目架构与开发指南
 
 ## 参考源码目录（`Reference/`）
+- **除非有明确需求，否则禁止擅自读取 `Reference/` 目录下的任何文件。**
 - `Reference/` 目录下的外部项目源码（`claude-code`、`dsh`、`pi`、`openclaw`、`hermes`）**仅作源码阅读与架构参考**，禁止安装依赖、构建、测试或运行其中的任何代码。
 
 ## 当前已落地架构（M1）
