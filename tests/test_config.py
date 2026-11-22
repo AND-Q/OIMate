@@ -1,4 +1,4 @@
-"""Tests for TOML + env + CLI config loading."""
+"""TOML 配置文件、环境变量与 CLI 参数覆盖优先级测试。"""
 
 from __future__ import annotations
 

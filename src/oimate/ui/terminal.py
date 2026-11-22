@@ -1,4 +1,4 @@
-"""Minimal streaming terminal UI (Layer 3 — consumes HarnessEvent stream only)."""
+"""L3 极简流式终端界面（仅消费 AgentLoop 产出的 HarnessEvent 事件流）。"""
 
 from __future__ import annotations
 
@@ -49,7 +49,7 @@ def _preview_text(text: str, max_lines: int = 4, max_chars: int = 300) -> str:
 
 
 class TerminalUI:
-    """Rich + prompt_toolkit interactive shell over AgentLoop."""
+    """基于 Rich 与 prompt_toolkit 的交互式终端界面，驱动 AgentLoop 运行。"""
 
     def __init__(self, console: Console | None = None) -> None:
         self.console = console or Console()
@@ -57,7 +57,7 @@ class TerminalUI:
         self._approval_session: PromptSession[str] = PromptSession()
 
     async def approve(self, req: ApprovalRequest) -> ApprovalResponse:
-        """Interactive HITL approval callback injected into Gatekeeper."""
+        """注入 Gatekeeper 的人机协同（HITL）交互审批回调。"""
         args_pretty = json.dumps(req.arguments, ensure_ascii=False, indent=2)
         body = Text()
         body.append(f"Tool: {req.tool_name}\n", style="bold yellow")

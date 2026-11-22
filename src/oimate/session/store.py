@@ -1,4 +1,4 @@
-"""Append-only JSONL session persistence and resume loader."""
+"""Append-only JSONL 会话持久化与恢复加载器。"""
 
 from __future__ import annotations
 
@@ -31,7 +31,7 @@ class SessionSummary:
 
 
 class SessionStore:
-    """Append-only JSONL log for a single OIMate session."""
+    """单个 OIMate 会话的 Append-only JSONL 日志存储。"""
 
     def __init__(
         self,
@@ -82,7 +82,7 @@ class SessionStore:
         return self._next_seq
 
     def append(self, event: SessionEvent) -> SessionEvent:
-        """Append one event to disk immediately (append-only, never mutates prior lines)."""
+        """立即向磁盘追加一条事件（严格 append-only，绝不修改已有行）。"""
         if event.seq != self._next_seq:
             raise ValueError(
                 f"Expected next seq {self._next_seq}, got {event.seq} for {event.type}."
@@ -98,7 +98,7 @@ class SessionStore:
 
 
 def list_sessions(sessions_dir: Path) -> list[SessionSummary]:
-    """List existing sessions sorted newest-first by filename / mtime."""
+    """列出现有会话，按文件名时间倒序排列（最新优先）。"""
     if not sessions_dir.is_dir():
         return []
     summaries: list[SessionSummary] = []

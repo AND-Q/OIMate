@@ -1,4 +1,4 @@
-"""Layer 2: Core harness runtime (context projection and agent loop)."""
+"""L2 核心 Harness 运行时（上下文投影与 Agent 主循环）。"""
 
 from oimate.core.context import (
     DEFAULT_SYSTEM_PROMPT,

@@ -1,4 +1,4 @@
-"""Filesystem primitive tools (M1: read_file)."""
+"""文件系统基础工具（M1：read_file）。"""
 
 from __future__ import annotations
 
@@ -9,7 +9,7 @@ from oimate.tools.base import RiskLevel, ToolContext, ToolResult
 
 
 def resolve_tool_path(raw_path: str, workspace: Path) -> Path:
-    """Resolve a user/model-supplied path relative to workspace."""
+    """基于 workspace 解析用户或模型传入的文件路径。"""
     p = Path(raw_path).expanduser()
     if not p.is_absolute():
         p = workspace / p
@@ -17,7 +17,7 @@ def resolve_tool_path(raw_path: str, workspace: Path) -> Path:
 
 
 class ReadFileTool:
-    """Read a UTF-8 text file with optional 1-based inclusive line range."""
+    """读取 UTF-8 文本文件，支持基于 1-based 闭区间的行范围切片。"""
 
     name: str = "read_file"
     description: str = (

@@ -1,4 +1,4 @@
-"""Event-sourced session event schemas (append-only single source of truth)."""
+"""基于事件溯源的会话事件模式定义（Append-only 单一事实来源）。"""
 
 from __future__ import annotations
 

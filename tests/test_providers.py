@@ -1,4 +1,4 @@
-"""Tests for Layer 0 model provider normalization, serialization, and streaming."""
+"""L0 模型适配器的用量归一化、消息序列化与流式响应测试。"""
 
 from __future__ import annotations
 
@@ -70,7 +70,7 @@ def test_serialize_messages_prunes_old_reasoning_and_keeps_in_turn_reasoning() -
     serialized = serialize_messages(msgs)
     assert "reasoning_content" not in serialized[2]
     assert serialized[4]["reasoning_content"] == "current tool thinking"
-    # Deterministic sorted keys in serialized tool arguments.
+    # 验证序列化后的工具参数键按字典序稳定排列。
     assert serialized[4]["tool_calls"][0]["function"]["arguments"] == '{"a": 1, "b": 2}'
 
 

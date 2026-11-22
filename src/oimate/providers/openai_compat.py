@@ -1,4 +1,4 @@
-"""OpenAI-compatible ModelAdapter (OpenAI, DeepSeek, Qwen, etc.)."""
+"""OpenAI 兼容模型适配器（支持 OpenAI、DeepSeek、Qwen 等）。"""
 
 from __future__ import annotations
 
@@ -36,11 +36,11 @@ def _get_attr_or_key(obj: Any, key: str, default: Any = None) -> Any:
 
 
 def normalize_openai_usage(raw_usage: Any) -> TokenUsage:
-    """Normalize OpenAI / DeepSeek / Qwen usage payloads into TokenUsage.
+    """将 OpenAI / DeepSeek / Qwen 的用量结构归一化为 TokenUsage。
 
-    Supports:
-    - OpenAI / Qwen style: `prompt_tokens_details.cached_tokens`
-    - DeepSeek style: `prompt_cache_hit_tokens`
+    支持两种风格：
+    - OpenAI / Qwen 风格：`prompt_tokens_details.cached_tokens`
+    - DeepSeek 风格：`prompt_cache_hit_tokens`
     """
     if raw_usage is None:
         return TokenUsage()
@@ -67,11 +67,11 @@ def normalize_openai_usage(raw_usage: Any) -> TokenUsage:
 
 
 def serialize_messages(messages: list[Message]) -> list[dict[str, Any]]:
-    """Serialize normalized messages to OpenAI Chat Completions payload.
+    """将归一化消息列表序列化为 OpenAI Chat Completions 请求体。
 
-    `reasoning_content` is kept only for assistant messages within the current
-    user turn (after the last `user` message), and omitted from completed turns
-    to match DeepSeek / reasoning-model API requirements.
+    仅保留当前用户轮次（最后一条 `user` 消息之后）assistant 消息中的
+    `reasoning_content`，已完成的历史轮次予以裁剪，以符合 DeepSeek 等
+    推理模型 API 的要求。
     """
     last_user_idx = -1
     for i, msg in enumerate(messages):
@@ -121,7 +121,7 @@ def serialize_messages(messages: list[Message]) -> list[dict[str, Any]]:
 
 
 def serialize_tools(tools: list[ToolSpec]) -> list[dict[str, Any]]:
-    """Serialize ToolSpecs in deterministic order for OpenAI Chat Completions."""
+    """按确定性顺序将 ToolSpec 列表序列化为 OpenAI Chat Completions 工具定义。"""
     return [
         {
             "type": "function",
@@ -149,7 +149,7 @@ def _parse_tool_arguments(raw: str) -> dict[str, Any]:
 
 
 class OpenAICompatAdapter:
-    """Streaming adapter for OpenAI-compatible Chat Completions endpoints."""
+    """OpenAI 兼容 Chat Completions 接口的流式适配器。"""
 
     def __init__(
         self,

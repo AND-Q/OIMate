@@ -1,4 +1,4 @@
-"""Async shell execution primitive tool (Layer 1)."""
+"""L1 异步 Shell 命令执行工具。"""
 
 from __future__ import annotations
 
@@ -14,7 +14,7 @@ MAX_TIMEOUT_S = 300
 
 
 class ShellTool:
-    """Execute a shell command inside the workspace with timeout protection."""
+    """在工作区目录内执行 Shell 命令，并提供进程组级别的超时清理保护。"""
 
     name: str = "shell"
     description: str = (

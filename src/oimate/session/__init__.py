@@ -1,4 +1,4 @@
-"""Layer 2: Event-sourced append-only JSONL session storage."""
+"""L2 基于事件溯源的 Append-only JSONL 会话存储。"""
 
 from oimate.session.events import (
     ApprovalEvent,

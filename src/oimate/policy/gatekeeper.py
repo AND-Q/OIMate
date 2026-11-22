@@ -1,4 +1,4 @@
-"""Deterministic allow / ask / deny Gatekeeper for tool invocations (Layer 2)."""
+"""L2 工具调用的确定性 allow / ask / deny 权限守门器（Gatekeeper）。"""
 
 from __future__ import annotations
 
@@ -34,7 +34,7 @@ class ApprovalDecision:
 
 ApprovalCallback = Callable[[ApprovalRequest], Awaitable[ApprovalResponse]]
 
-# Hard-denied destructive or remote-code-execution shell patterns.
+# 默认硬拦截的破坏性或远程代码执行 Shell 命令模式。
 DEFAULT_DENY_SHELL_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     (
         "recursive delete of root or home",
@@ -51,7 +51,7 @@ DEFAULT_DENY_SHELL_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
 
 
 class Gatekeeper:
-    """Evaluates allow / ask / deny rules and maintains process-local session approvals."""
+    """评估 allow / ask / deny 规则，并维护仅限当前进程的会话级授权。"""
 
     def __init__(
         self,
@@ -80,7 +80,7 @@ class Gatekeeper:
         tool: Tool,
         arguments: dict[str, Any],
     ) -> ApprovalDecision:
-        # 1. Explicit tool-level deny always wins.
+        # 1. 显式工具级黑名单（deny_tools）始终具有最高优先级。
         if tool.name in self._policy.deny_tools:
             return ApprovalDecision(
                 decision="deny",
@@ -88,7 +88,7 @@ class Gatekeeper:
                 scope="rule",
             )
 
-        # 2. Hard dangerous shell command check always wins, even if tool was session-allowed.
+        # 2. 危险 Shell 命令硬拦截始终生效，即使该工具已被“本会话总是允许”。
         if tool.name == "shell":
             cmd = arguments.get("command")
             if isinstance(cmd, str):
@@ -96,7 +96,7 @@ class Gatekeeper:
                 if blocked:
                     return ApprovalDecision(decision="deny", reason=blocked, scope="rule")
 
-        # 3. Configured allow list or read-only risk tier.
+        # 3. 检查配置的白名单或只读风险等级。
         if tool.name in self._policy.allow_tools:
             return ApprovalDecision(
                 decision="allow",
@@ -110,7 +110,7 @@ class Gatekeeper:
                 scope="rule",
             )
 
-        # 4. Process-local session approval (intentionally NOT persisted across resume).
+        # 4. 仅限当前进程的会话级授权（刻意不持久化，resume 后需重新确认）。
         if tool.name in self._session_allowed:
             return ApprovalDecision(
                 decision="allow",
@@ -118,7 +118,7 @@ class Gatekeeper:
                 scope="session",
             )
 
-        # 5. Otherwise ask the human via injected callback (fail closed if none provided).
+        # 5. 其余情况通过注入的回调请求人工审批（若未配置回调则默认拒绝，fail-closed）。
         if self._approval_callback is None:
             return ApprovalDecision(
                 decision="ask_denied",

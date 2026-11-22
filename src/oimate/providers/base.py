@@ -1,4 +1,4 @@
-"""Base protocol and normalized data types for Layer 0 model providers."""
+"""L0 模型协议适配层的基础协议与归一化数据类型。"""
 
 from __future__ import annotations
 
@@ -9,10 +9,10 @@ from pydantic import BaseModel, Field
 
 
 class TokenUsage(BaseModel):
-    """Normalized token usage across providers.
+    """跨模型提供商的归一化 Token 用量统计。
 
-    `input_tokens` always includes cached input tokens so `cache_hit_rate`
-    is consistent across OpenAI, DeepSeek, Qwen, and future adapters.
+    `input_tokens` 始终包含已命中缓存的输入 Token，以确保 `cache_hit_rate`
+    在 OpenAI、DeepSeek、Qwen 及后续适配器中的计算口径一致。
     """
 
     input_tokens: int = 0
@@ -38,7 +38,7 @@ class TokenUsage(BaseModel):
 
 
 class ToolCall(BaseModel):
-    """A single tool invocation requested by the model."""
+    """模型请求的单次工具调用。"""
 
     id: str
     name: str
@@ -46,7 +46,7 @@ class ToolCall(BaseModel):
 
 
 class ToolSpec(BaseModel):
-    """JSON Schema definition of a tool exposed to the model."""
+    """暴露给模型的工具 JSON Schema 定义。"""
 
     name: str
     description: str
@@ -54,7 +54,7 @@ class ToolSpec(BaseModel):
 
 
 class Message(BaseModel):
-    """Normalized chat message passed to a ModelAdapter."""
+    """传递给 ModelAdapter 的归一化对话消息。"""
 
     role: Literal["system", "user", "assistant", "tool"]
     content: str = ""
@@ -65,7 +65,7 @@ class Message(BaseModel):
 
 
 class ModelResponse(BaseModel):
-    """Final assembled assistant response for one LLM step."""
+    """单次 LLM 调用最终汇总的助手响应。"""
 
     content: str = ""
     reasoning: str | None = None
@@ -93,7 +93,7 @@ StreamChunk = TextDeltaChunk | ReasoningDeltaChunk | ResponseDoneChunk
 
 
 class ModelAdapter(Protocol):
-    """Protocol implemented by every Layer 0 model provider."""
+    """所有 L0 模型适配器需实现的协议。"""
 
     model: str
 

@@ -1,4 +1,4 @@
-"""Deterministic event-to-messages projection and static prefix hashing (Layer 2)."""
+"""L2 确定性事件到消息列表投影及静态前缀哈希计算。"""
 
 from __future__ import annotations
 
@@ -28,7 +28,7 @@ Core guidelines:
 
 
 def tool_specs_from_registry(registry: ToolRegistry) -> list[ToolSpec]:
-    """Convert Layer 1 tools to Layer 0 ToolSpecs in deterministic sorted order."""
+    """将 L1 工具按确定性顺序转换为 L0 的 ToolSpec 列表。"""
     return [
         ToolSpec(
             name=tool.name,
@@ -40,7 +40,7 @@ def tool_specs_from_registry(registry: ToolRegistry) -> list[ToolSpec]:
 
 
 def compute_prefix_hash(system_prompt: str, tools: list[ToolSpec]) -> str:
-    """Compute a deterministic SHA-256 hash over the frozen static prefix."""
+    """对冻结的静态前缀（系统提示词与工具定义）计算确定性 SHA-256 哈希。"""
     payload = {
         "system_prompt": system_prompt,
         "tools": [spec.model_dump() for spec in tools],
@@ -50,7 +50,7 @@ def compute_prefix_hash(system_prompt: str, tools: list[ToolSpec]) -> str:
 
 
 def build_runtime_context(workspace: Path) -> str:
-    """Snapshot dynamic per-turn context to freeze inside UserMessageEvent."""
+    """为单轮对话生成动态上下文快照，并固化进 UserMessageEvent 中。"""
     now = datetime.now(UTC).isoformat(timespec="seconds").replace("+00:00", "Z")
     return f"<runtime_context>\ntime_utc: {now}\nworkspace: {workspace}\n</runtime_context>"
 
@@ -62,10 +62,10 @@ def _format_user_content(event: UserMessageEvent) -> str:
 
 
 def project_messages(events: list[SessionEvent]) -> list[Message]:
-    """Pure deterministic projection from session events to provider Messages.
+    """将历史会话事件纯函数式、确定性地投影为模型适配器所需的 Message 列表。
 
-    Never reads disk. Starts from the latest CompactionEvent (if any) or the
-    initial SessionStartEvent so replay/resume always yields identical bytes.
+    本函数不读取磁盘。若存在 CompactionEvent 则从最新一次压缩点起投影，
+    否则从首个 SessionStartEvent 起投影，保证回放与恢复时的字节完全一致。
     """
     if not events:
         return []

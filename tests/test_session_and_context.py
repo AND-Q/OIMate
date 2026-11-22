@@ -1,4 +1,4 @@
-"""Tests for append-only JSONL SessionStore and deterministic Context projection."""
+"""Append-only JSONL SessionStore 与确定性上下文投影测试。"""
 
 from __future__ import annotations
 

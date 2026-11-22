@@ -1,4 +1,4 @@
-"""Layer 1: Capability tools (stateless, session-agnostic)."""
+"""L1 无状态能力工具层（不感知会话状态）。"""
 
 from oimate.tools.base import RiskLevel, Tool, ToolContext, ToolRegistry, ToolResult
 from oimate.tools.filesystem import ReadFileTool

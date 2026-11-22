@@ -1,4 +1,4 @@
-"""CLI entry point for OIMate (Layer 3)."""
+"""OIMate CLI 入口（L3 交互层）。"""
 
 from __future__ import annotations
 
@@ -22,7 +22,7 @@ from oimate.ui.terminal import TerminalUI
 
 
 def build_default_registry() -> ToolRegistry:
-    """Register M1 primitive tools (sorted deterministically by ToolRegistry)."""
+    """注册 M1 基础工具（由 ToolRegistry 按名称确定性排序）。"""
     return ToolRegistry([ReadFileTool(), ShellTool()])
 
 

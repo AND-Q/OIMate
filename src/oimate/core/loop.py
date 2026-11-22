@@ -1,4 +1,4 @@
-"""Core UI-agnostic Agent Loop (Layer 2)."""
+"""L2 核心 UI 无关的 Agent 主循环（AgentLoop）。"""
 
 from __future__ import annotations
 
@@ -109,7 +109,7 @@ HarnessEvent = (
 
 
 class AgentLoop:
-    """Single-threaded Gather -> Act -> Verify agent runtime over an event-sourced store."""
+    """基于事件溯源存储的单线程 Gather -> Act -> Verify Agent 运行时。"""
 
     def __init__(
         self,
@@ -132,7 +132,7 @@ class AgentLoop:
         self._tool_specs = tool_specs_from_registry(registry)
 
     def ensure_started(self) -> SessionStartEvent:
-        """Append session_start if this is a brand-new session."""
+        """若为全新会话，则追加初始 session_start 事件。"""
         existing = self.store.events
         if existing:
             first = existing[0]
@@ -152,7 +152,7 @@ class AgentLoop:
         return event
 
     def session_usage(self) -> TokenUsage:
-        """Aggregate token usage across all assistant turns recorded in this session."""
+        """汇总当前会话中已记录的所有助手轮次的 Token 用量。"""
         total = TokenUsage()
         for ev in self.store.events:
             if isinstance(ev, AssistantMessageEvent):
@@ -160,7 +160,7 @@ class AgentLoop:
         return total
 
     async def run_turn(self, user_text: str) -> AsyncIterator[HarnessEvent]:
-        """Run one user turn until final assistant response, max_steps, or cancellation."""
+        """执行单轮用户对话，直至助手给出最终回复、达到 max_steps 或被取消。"""
         self.ensure_started()
         self.store.append(
             UserMessageEvent(
@@ -224,7 +224,7 @@ class AgentLoop:
                 )
                 return
 
-            # Execute tool calls strictly paired with tool_result events (Invariant #4).
+            # 严格保证每个 tool_call 都成对生成对应的 tool_result 事件（核心不变量）。
             completed_ids: set[str] = set()
             try:
                 for call in response.tool_calls:

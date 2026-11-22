@@ -1,4 +1,4 @@
-"""Layer 0: Model provider adapters (OpenAI-compatible & Mock)."""
+"""L0 模型协议适配层（OpenAI 兼容接口与 Mock 适配器）。"""
 
 from oimate.providers.base import (
     Message,

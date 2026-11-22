@@ -1,4 +1,4 @@
-"""Scripted MockModelAdapter for deterministic unit and integration tests."""
+"""用于确定性单元测试与集成测试的脚本化 MockModelAdapter。"""
 
 from __future__ import annotations
 
@@ -20,7 +20,7 @@ from oimate.providers.base import (
 
 @dataclass
 class MockTurn:
-    """One scripted LLM response returned by MockModelAdapter."""
+    """MockModelAdapter 返回的单轮脚本化 LLM 响应。"""
 
     content: str = ""
     reasoning: str | None = None
@@ -39,7 +39,7 @@ class RecordedRequest:
 
 
 class MockModelAdapter:
-    """Deterministic ModelAdapter that replays scripted turns and records inputs."""
+    """确定性 ModelAdapter：按脚本回放各轮响应，并记录实际请求入参。"""
 
     def __init__(self, turns: list[MockTurn], *, model: str = "mock-model") -> None:
         self.model = model
