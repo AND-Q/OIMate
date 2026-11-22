@@ -83,7 +83,7 @@ L1  Capability & Knowledge        L0  Model Provider
    - 静态前缀 = System Prompt + 按名称排序的 Tool Schema + 会话启动时的规则（`AGENTS.md`）/ Memory 索引 / Skills 索引快照。在一个压缩周期内保持字节级不变，并通过事件中记录的 `prefix_hash` 校验。
    - 工具集在会话内固定，不动态增删；`todo_write` 为无副作用纯工具（校验列表并将格式化清单写入 `tool_result`，绝不写入 System Prompt），借尾部消息自然实现计划复述且不破 Cache。
    - 会话中写入的 Memory 通过工具结果立即可见；到下一次压缩时重新读取并固化新快照到 `compaction` 事件（或新会话进入 `session_start`）。
-   - L0 将 usage 统一归一化为 `input_tokens`（含缓存）、`cache_read_tokens`、`output_tokens`，兼容 OpenAI 的 `prompt_tokens_details.cached_tokens` 与 DeepSeek 的 `prompt_cache_hit_tokens`，保证 Cache 命中率口径一致；同时兼容思考模型的 `reasoning_content`（同轮工具调用按规回传，跨用户轮次可裁剪）。
+   - L0 将 usage 统一归一化为互斥分桶字段：`uncached_input_tokens`、`cache_read_tokens`、`cache_write_tokens`、`output_tokens`，通过 `prompt_tokens` 属性汇总总输入并作为 `cache_hit_rate` 的统一分母，兼容 OpenAI 的 `prompt_tokens_details.cached_tokens`、DeepSeek 的 `prompt_cache_hit_tokens` 及后续 Anthropic 缓存写入计费；同时兼容思考模型的 `reasoning_content`（同轮工具调用按规回传，跨用户轮次可裁剪）。
 
 3. **写时落盘与非破坏式压缩**
    - 工具输出超过阈值时，在采集当下即落盘到 `sessions/<id>/outputs/<call_id>.txt`，上下文只保留首尾片段与文件路径；之后不再改写历史输出，避免击穿 KV Cache。

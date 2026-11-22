@@ -11,28 +11,36 @@ from pydantic import BaseModel, Field
 class TokenUsage(BaseModel):
     """跨模型提供商的归一化 Token 用量统计。
 
-    `input_tokens` 始终包含已命中缓存的输入 Token，以确保 `cache_hit_rate`
-    在 OpenAI、DeepSeek、Qwen 及后续适配器中的计算口径一致。
+    输入侧拆分为互斥三桶：`uncached_input_tokens`、`cache_read_tokens`、
+    `cache_write_tokens`，避免费用估算重复计费；总输入通过 `prompt_tokens`
+    属性汇总，并作为 `cache_hit_rate` 的统一分母。
     """
 
-    input_tokens: int = 0
+    uncached_input_tokens: int = 0
     cache_read_tokens: int = 0
+    cache_write_tokens: int = 0
     output_tokens: int = 0
 
     @property
+    def prompt_tokens(self) -> int:
+        return self.uncached_input_tokens + self.cache_read_tokens + self.cache_write_tokens
+
+    @property
     def total_tokens(self) -> int:
-        return self.input_tokens + self.output_tokens
+        return self.prompt_tokens + self.output_tokens
 
     @property
     def cache_hit_rate(self) -> float:
-        if self.input_tokens <= 0:
+        prompt = self.prompt_tokens
+        if prompt <= 0:
             return 0.0
-        return self.cache_read_tokens / self.input_tokens
+        return self.cache_read_tokens / prompt
 
     def __add__(self, other: TokenUsage) -> TokenUsage:
         return TokenUsage(
-            input_tokens=self.input_tokens + other.input_tokens,
+            uncached_input_tokens=self.uncached_input_tokens + other.uncached_input_tokens,
             cache_read_tokens=self.cache_read_tokens + other.cache_read_tokens,
+            cache_write_tokens=self.cache_write_tokens + other.cache_write_tokens,
             output_tokens=self.output_tokens + other.output_tokens,
         )
 

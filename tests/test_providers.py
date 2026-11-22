@@ -30,7 +30,14 @@ def test_normalize_openai_usage_openai_style() -> None:
         prompt_tokens_details=SimpleNamespace(cached_tokens=800),
     )
     usage = normalize_openai_usage(raw)
-    assert usage == TokenUsage(input_tokens=1000, cache_read_tokens=800, output_tokens=200)
+    assert usage == TokenUsage(
+        uncached_input_tokens=200,
+        cache_read_tokens=800,
+        cache_write_tokens=0,
+        output_tokens=200,
+    )
+    assert usage.prompt_tokens == 1000
+    assert usage.total_tokens == 1200
     assert usage.cache_hit_rate == pytest.approx(0.8)
 
 
@@ -42,7 +49,13 @@ def test_normalize_openai_usage_deepseek_style() -> None:
         "prompt_cache_miss_tokens": 50,
     }
     usage = normalize_openai_usage(raw)
-    assert usage == TokenUsage(input_tokens=500, cache_read_tokens=450, output_tokens=50)
+    assert usage == TokenUsage(
+        uncached_input_tokens=50,
+        cache_read_tokens=450,
+        cache_write_tokens=0,
+        output_tokens=50,
+    )
+    assert usage.prompt_tokens == 500
     assert usage.cache_hit_rate == pytest.approx(0.9)
 
 
@@ -50,7 +63,22 @@ def test_normalize_openai_usage_clamps_and_handles_missing_cache() -> None:
     assert normalize_openai_usage(None) == TokenUsage()
     raw = {"prompt_tokens": 100, "completion_tokens": 10, "prompt_cache_hit_tokens": 999}
     usage = normalize_openai_usage(raw)
+    assert usage.uncached_input_tokens == 0
     assert usage.cache_read_tokens == 100
+    assert usage.prompt_tokens == 100
+
+
+def test_token_usage_disjoint_buckets() -> None:
+    # 模拟 Anthropic 三桶场景（uncached + cache_read + cache_write 互斥，分母为 prompt_tokens）。
+    u = TokenUsage(
+        uncached_input_tokens=100,
+        cache_read_tokens=600,
+        cache_write_tokens=300,
+        output_tokens=50,
+    )
+    assert u.prompt_tokens == 1000
+    assert u.total_tokens == 1050
+    assert u.cache_hit_rate == pytest.approx(0.6)
 
 
 def test_serialize_messages_prunes_old_reasoning_and_keeps_in_turn_reasoning() -> None:
@@ -188,5 +216,11 @@ async def test_openai_compat_adapter_streams_reasoning_text_tool_calls_and_usage
     assert resp.tool_calls == [
         ToolCall(id="call_abc", name="read_file", arguments={"path": "a.txt"})
     ]
-    assert resp.usage == TokenUsage(input_tokens=200, cache_read_tokens=150, output_tokens=40)
+    assert resp.usage == TokenUsage(
+        uncached_input_tokens=50,
+        cache_read_tokens=150,
+        cache_write_tokens=0,
+        output_tokens=40,
+    )
+    assert resp.usage.prompt_tokens == 200
     assert fake_client.last_kwargs["stream_options"] == {"include_usage": True}

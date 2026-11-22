@@ -26,7 +26,11 @@ class MockTurn:
     reasoning: str | None = None
     tool_calls: list[ToolCall] = field(default_factory=list)
     usage: TokenUsage = field(
-        default_factory=lambda: TokenUsage(input_tokens=100, cache_read_tokens=80, output_tokens=20)
+        default_factory=lambda: TokenUsage(
+            uncached_input_tokens=20,
+            cache_read_tokens=80,
+            output_tokens=20,
+        )
     )
     stop_reason: str | None = None
     chunk_size: int = 16

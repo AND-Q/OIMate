@@ -39,7 +39,7 @@ def test_session_store_append_and_reopen(tmp_path: Path) -> None:
         AssistantMessageEvent(
             seq=3,
             content="hello",
-            usage=TokenUsage(input_tokens=50, cache_read_tokens=25, output_tokens=10),
+            usage=TokenUsage(uncached_input_tokens=25, cache_read_tokens=25, output_tokens=10),
         )
     )
 

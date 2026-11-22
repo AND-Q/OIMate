@@ -31,9 +31,13 @@ from oimate.session.events import AssistantMessageEvent, UserMessageEvent
 
 def _format_usage(usage: TokenUsage) -> str:
     hit_pct = usage.cache_hit_rate * 100.0
+    write_part = (
+        f" cache_write={usage.cache_write_tokens:,}" if usage.cache_write_tokens > 0 else ""
+    )
     return (
-        f"in={usage.input_tokens:,} "
-        f"cached={usage.cache_read_tokens:,} ({hit_pct:.1f}%) "
+        f"in={usage.prompt_tokens:,} "
+        f"cached={usage.cache_read_tokens:,} ({hit_pct:.1f}%)"
+        f"{write_part} "
         f"out={usage.output_tokens:,}"
     )
 

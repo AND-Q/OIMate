@@ -71,23 +71,30 @@ This file provides guidance to Claude Code (claude.ai/code) and other coding age
   - 每个提交应只包含一项独立且完整的变更。
   - 提交说明和 PR 描述中不要添加 `Co-Authored-By` 等 AI 署名行或生成工具的署名。
 - **代码注释**
-  - 代码注释统一使用中文。
   - 改动代码时，代码注释要和附近的代码（或者同类代码）的语言、语气与密度保持一致。
 
 ---
 
 # 第二部分：OIMate 项目架构与开发指南
 
-## 参考源码目录（`Reference/`）
+## 项目重要约定
+
+### 1. 代码注释
+- 代码注释统一使用中文。
+
+### 2. 参考源码目录（`Reference/`）
 - **除非有明确需求，否则禁止擅自读取 `Reference/` 目录下的任何文件。**
 - `Reference/` 目录下的外部项目源码（`claude-code`、`dsh`、`pi`、`openclaw`、`hermes`）**仅作源码阅读与架构参考**，禁止安装依赖、构建、测试或运行其中的任何代码。
+
+### 3. 开发阶段不做向后兼容
+- 当前处于早期开发阶段，调整数据结构、配置或会话格式时保持代码简洁，不添加旧格式兼容或迁移逻辑。
 
 ## 当前已落地架构（M1）
 
 依赖方向严格自上而下（`tests/test_loop_integration.py::test_layer_dependency_boundaries` 强制校验）：
 
 - **L0 `src/oimate/providers/`**：模型协议适配层（与 L1 独立）
-  - `base.py`：`ModelAdapter` 协议、`Message`、`ToolCall`、`ToolSpec`、`TokenUsage`（`input_tokens` 含缓存）
+  - `base.py`：`ModelAdapter` 协议、`Message`、`ToolCall`、`ToolSpec`、`TokenUsage`（`uncached_input_tokens` / `cache_read_tokens` / `cache_write_tokens` / `output_tokens` 互斥分桶 + `prompt_tokens` 属性）
   - `openai_compat.py`：OpenAI 兼容流式适配，统一归一化 `prompt_tokens_details.cached_tokens` 与 `prompt_cache_hit_tokens`，支持 `reasoning_content` 同轮回传与跨用户轮次裁剪
   - `mock.py`：确定性脚本化 `MockModelAdapter`
 - **L1 `src/oimate/tools/`**：无状态工具层（不感知会话，不依赖 L0/L2/L3）

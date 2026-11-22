@@ -45,7 +45,7 @@ def normalize_openai_usage(raw_usage: Any) -> TokenUsage:
     if raw_usage is None:
         return TokenUsage()
 
-    input_tokens = int(_get_attr_or_key(raw_usage, "prompt_tokens", 0) or 0)
+    prompt_tokens = int(_get_attr_or_key(raw_usage, "prompt_tokens", 0) or 0)
     output_tokens = int(_get_attr_or_key(raw_usage, "completion_tokens", 0) or 0)
 
     cache_read = 0
@@ -58,10 +58,12 @@ def normalize_openai_usage(raw_usage: Any) -> TokenUsage:
         if ds_cache_hit is not None:
             cache_read = int(ds_cache_hit or 0)
 
-    cache_read = max(0, min(cache_read, input_tokens))
+    cache_read = max(0, min(cache_read, prompt_tokens))
+    uncached_input = max(0, prompt_tokens - cache_read)
     return TokenUsage(
-        input_tokens=input_tokens,
+        uncached_input_tokens=uncached_input,
         cache_read_tokens=cache_read,
+        cache_write_tokens=0,
         output_tokens=output_tokens,
     )
 

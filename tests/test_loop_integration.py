@@ -42,17 +42,17 @@ async def test_agent_loop_multi_step_read_shell_and_resume(tmp_path: Path) -> No
             MockTurn(
                 reasoning="Let me read hello.txt first.",
                 tool_calls=[ToolCall(id="c1", name="read_file", arguments={"path": "hello.txt"})],
-                usage=TokenUsage(input_tokens=100, cache_read_tokens=0, output_tokens=20),
+                usage=TokenUsage(uncached_input_tokens=100, cache_read_tokens=0, output_tokens=20),
             ),
             MockTurn(
                 tool_calls=[
                     ToolCall(id="c2", name="shell", arguments={"command": "echo verified"})
                 ],
-                usage=TokenUsage(input_tokens=150, cache_read_tokens=100, output_tokens=15),
+                usage=TokenUsage(uncached_input_tokens=50, cache_read_tokens=100, output_tokens=15),
             ),
             MockTurn(
                 content="Read hello.txt and verified shell output.",
-                usage=TokenUsage(input_tokens=200, cache_read_tokens=150, output_tokens=12),
+                usage=TokenUsage(uncached_input_tokens=50, cache_read_tokens=150, output_tokens=12),
             ),
         ]
     )
@@ -70,7 +70,13 @@ async def test_agent_loop_multi_step_read_shell_and_resume(tmp_path: Path) -> No
     done = [ev for ev in emitted if isinstance(ev, TurnDoneEvent)]
     assert len(done) == 1
     assert done[0].steps == 3
-    assert done[0].usage == TokenUsage(input_tokens=450, cache_read_tokens=250, output_tokens=47)
+    assert done[0].usage == TokenUsage(
+        uncached_input_tokens=200,
+        cache_read_tokens=250,
+        cache_write_tokens=0,
+        output_tokens=47,
+    )
+    assert done[0].usage.prompt_tokens == 450
 
     # 验证全部 3 次 LLM 调用中静态前缀哈希保持字节级一致。
     start_ev = store.events[0]
@@ -87,7 +93,7 @@ async def test_agent_loop_multi_step_read_shell_and_resume(tmp_path: Path) -> No
         [
             MockTurn(
                 content="Continuing from resumed session.",
-                usage=TokenUsage(input_tokens=240, cache_read_tokens=200, output_tokens=10),
+                usage=TokenUsage(uncached_input_tokens=40, cache_read_tokens=200, output_tokens=10),
             )
         ]
     )
