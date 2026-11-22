@@ -13,12 +13,12 @@ from oimate.core.context import compute_prefix_hash, project_messages
 from oimate.core.loop import AgentLoop, TurnDoneEvent
 from oimate.policy.gatekeeper import ApprovalRequest, ApprovalResponse, Gatekeeper
 from oimate.providers.base import TokenUsage, ToolCall
-from oimate.providers.mock import MockModelAdapter, MockTurn
 from oimate.session.events import AssistantMessageEvent, SessionStartEvent, ToolResultEvent
 from oimate.session.store import SessionStore
 from oimate.tools.base import ToolRegistry
 from oimate.tools.filesystem import ReadFileTool
 from oimate.tools.shell import ShellTool
+from tests.mock_provider import MockModelAdapter, MockTurn
 
 
 def _make_config(tmp_path: Path) -> Config:
