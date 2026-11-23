@@ -35,7 +35,11 @@ class Tool(Protocol):
     parameters: dict[str, Any]
     risk_level: RiskLevel
 
-    async def execute(self, arguments: dict[str, Any], ctx: ToolContext) -> ToolResult: ...
+    async def execute(
+        self,
+        arguments: dict[str, Any],
+        ctx: ToolContext,
+    ) -> ToolResult: ...
 
 
 class ToolRegistry:
