@@ -101,13 +101,16 @@ class ShellTool:
 
 
 async def _terminate_process_group(proc: asyncio.subprocess.Process) -> None:
+    """先礼后兵清理整个子进程组：先发 SIGTERM 等待 2 秒，未退出再发 SIGKILL 强杀。"""
     if proc.returncode is not None:
         return
+    # 先对整个进程组发送温和退出信号，忽略进程已提前退出的情况
     with contextlib.suppress(ProcessLookupError, PermissionError):
         os.killpg(proc.pid, signal.SIGTERM)
     try:
         await asyncio.wait_for(proc.wait(), timeout=2.0)
     except TimeoutError:
+        # 2 秒内未退出则强杀整个进程组，并等待回收状态避免僵尸进程
         with contextlib.suppress(ProcessLookupError, PermissionError):
             os.killpg(proc.pid, signal.SIGKILL)
         with contextlib.suppress(Exception):

@@ -122,6 +122,8 @@ class ReadFileTool:
                 status="error",
             )
 
+        # numbered：由「行号: 该行内容」格式字符串组成的列表，行号从 1 开始计数
         numbered = [f"{lineno}: {lines[lineno - 1]}" for lineno in range(start, end + 1)]
+        # header：顶部摘要行，依次标明文件路径、本次读取的起止行范围和总行数
         header = f"# {raw_path} (lines {start}-{end} of {total})"
         return ToolResult(content=header + "\n" + "\n".join(numbered))
