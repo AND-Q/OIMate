@@ -22,16 +22,26 @@ from oimate.providers.base import (
 
 
 def _get_attr_or_key(obj: Any, key: str, default: Any = None) -> Any:
+    """不管数据在字典里、对象属性里，还是 SDK 的 model_extra 里，
+    都用此函数把里面的字段拿出来，防止直接报错。
+    """
+    # 如果是空对象，直接返回默认值
     if obj is None:
         return default
+    # 如果是字典，尝试按 key 取值
     if isinstance(obj, dict):
         return obj.get(key, default)
+    # 如果是对象，尝试按属性取值
     val = getattr(obj, key, default)
     if val is not None:
         return val
+    # OpenAI SDK 基于 Pydantic，非标准厂商字段如 reasoning_content 会落入 model_extra
     extra = getattr(obj, "model_extra", None)
+    # 如果 model_extra 是字典，尝试按 key 取值
     if isinstance(extra, dict) and key in extra:
         return extra[key]
+    
+    # 如果以上都没有取到值，返回默认值
     return default
 
 
@@ -44,7 +54,7 @@ def normalize_openai_usage(raw_usage: Any) -> TokenUsage:
     """
     if raw_usage is None:
         return TokenUsage()
-
+    
     prompt_tokens = int(_get_attr_or_key(raw_usage, "prompt_tokens", 0) or 0)
     output_tokens = int(_get_attr_or_key(raw_usage, "completion_tokens", 0) or 0)
 
@@ -63,7 +73,7 @@ def normalize_openai_usage(raw_usage: Any) -> TokenUsage:
     return TokenUsage(
         uncached_input_tokens=uncached_input,
         cache_read_tokens=cache_read,
-        cache_write_tokens=0,
+        cache_write_tokens=0, # DeepSeek / Qwen / OpenAI 接口没有返回缓存写入量，暂时无法统计
         output_tokens=output_tokens,
     )
 
@@ -75,11 +85,13 @@ def serialize_messages(messages: list[Message]) -> list[dict[str, Any]]:
     `reasoning_content`，更早轮次的思考过程会裁剪掉，以符合 DeepSeek 等
     推理模型 API 的要求。
     """
+    # 找到最后一条用户消息的索引，之后的 assistant 消息才会保留 reasoning_content
     last_user_idx = -1
     for i, msg in enumerate(messages):
         if msg.role == "user":
             last_user_idx = i
 
+    # 把消息列表转成 OpenAI 接口的格式
     out: list[dict[str, Any]] = []
     for i, msg in enumerate(messages):
         if msg.role == "system":
@@ -91,6 +103,7 @@ def serialize_messages(messages: list[Message]) -> list[dict[str, Any]]:
                 "role": "assistant",
                 "content": msg.content or None,
             }
+            # 如果有工具调用，转换成 OpenAI 接口的 tools 字段格式
             if msg.tool_calls:
                 item["tool_calls"] = [
                     {
@@ -138,6 +151,7 @@ def serialize_tools(tools: list[ToolSpec]) -> list[dict[str, Any]]:
 
 
 def _parse_tool_arguments(raw: str) -> dict[str, Any]:
+    """把工具调用的参数字符串解析成字典。"""
     raw_stripped = raw.strip()
     if not raw_stripped:
         return {}
@@ -183,10 +197,15 @@ class OpenAICompatAdapter:
         if self.temperature is not None:
             kwargs["temperature"] = self.temperature
 
+        # 攒正文碎片
         content_parts: list[str] = []
+        # 攒思考过程碎片
         reasoning_parts: list[str] = []
+        # 攒工具调用碎片，结构按工具序号 idx 分组
         tc_builders: dict[int, dict[str, str]] = {}
+        # 记录 token 用量
         usage = TokenUsage()
+        # 记录结束原因
         stop_reason: str | None = None
 
         response_stream = await self._client.chat.completions.create(**kwargs)
@@ -206,7 +225,7 @@ class OpenAICompatAdapter:
             delta = choice.delta
             if delta is None:
                 continue
-
+            
             reasoning_text = _get_attr_or_key(delta, "reasoning_content")
             if reasoning_text:
                 reasoning_parts.append(str(reasoning_text))
@@ -219,8 +238,14 @@ class OpenAICompatAdapter:
 
             delta_tool_calls = getattr(delta, "tool_calls", None)
             if delta_tool_calls:
+                # 流式模式下工具参数分片下发，按 index 分组暂存，等流结束后再统一解析：
+                # 第 1 包：index=0, id="call_abc", name="read_file", arguments=""
+                # 第 2 包：index=0, id=None, name=None, arguments='{"pa'
+                # 第 3 包：index=0, id=None, name=None, arguments='th": "a.py"}'
+                # 第 4 包：index=1, id="call_def", name="shell", arguments='{"command": "ls"}'
                 for tc_delta in delta_tool_calls:
                     idx = tc_delta.index
+                    # 首次见到该 index 时新建槽位，后续分片直接复用同一字典继续拼接
                     entry = tc_builders.setdefault(idx, {"id": "", "name": "", "arguments": ""})
                     if tc_delta.id:
                         entry["id"] = tc_delta.id
@@ -231,6 +256,11 @@ class OpenAICompatAdapter:
                         if fn.arguments:
                             entry["arguments"] += fn.arguments
 
+        # 循环结束后 tc_builders 会拼成如下结构，再按 index 解析为 ToolCall 列表：
+        # {
+        #     0: {"id": "call_abc", "name": "read_file", "arguments": '{"path": "a.py"}'},
+        #     1: {"id": "call_def", "name": "shell",     "arguments": '{"command": "ls"}'},
+        # }
         assembled_calls = [
             ToolCall(
                 id=entry["id"] or f"call_{idx}",
@@ -240,6 +270,7 @@ class OpenAICompatAdapter:
             for idx, entry in sorted(tc_builders.items())
         ]
 
+        # 最后把流式输出的正文、思考过程、工具调用和用量组装成完整的 ModelResponse，yield 给上层
         yield ResponseDoneChunk(
             response=ModelResponse(
                 content="".join(content_parts),
