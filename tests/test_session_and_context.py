@@ -140,6 +140,16 @@ def test_session_db_rejects_duplicate_sequence_from_second_writer(tmp_path: Path
     assert len(SessionStore.open(tmp_path, "s1").events) == 1
 
 
+def test_list_sessions_orders_by_creation_not_session_id(tmp_path: Path) -> None:
+    # 同一秒内先后创建的两个会话，后创建的随机后缀反而更小
+    for sid in ("20261121-000001-ffffff", "20261121-000001-000000"):
+        SessionStore.create(tmp_path, session_id=sid).append(_start_event(sid))
+    assert [s.session_id for s in list_sessions(tmp_path)] == [
+        "20261121-000001-000000",
+        "20261121-000001-ffffff",
+    ]
+
+
 def test_project_messages_is_deterministic_and_respects_compaction() -> None:
     events = [
         SessionStartEvent(

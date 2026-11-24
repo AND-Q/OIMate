@@ -163,7 +163,7 @@ class SessionStore:
 
 
 def list_sessions(sessions_dir: Path) -> list[SessionSummary]:
-    """列出已有会话，按 session_id 倒序排列，最新的排在最前。"""
+    """列出已有会话，按 session_start 事件的写入先后倒序排列，最新创建的排在最前。"""
     db_path = sessions_dir / _DB_FILENAME
     if not db_path.is_file():
         return []
@@ -176,7 +176,7 @@ def list_sessions(sessions_dir: Path) -> list[SessionSummary]:
                 (SELECT COUNT(*) FROM events AS c WHERE c.session_id = e.session_id)
             FROM events AS e
             WHERE e.sequence = 1 AND e.type = 'session_start'
-            ORDER BY e.session_id DESC
+            ORDER BY e.id DESC
             """
         ).fetchall()
     summaries: list[SessionSummary] = []
