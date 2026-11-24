@@ -1,4 +1,7 @@
-"""会话日志的事件结构定义，所有对话与工具执行记录只追加写入。"""
+"""
+本文件用于规定的就是每种 type 的一行必须包含哪些字段。
+会话日志的事件结构定义，所有对话与工具执行记录只追加写入。
+"""
 
 from __future__ import annotations
 
@@ -12,22 +15,29 @@ from oimate.tools.base import ToolStatus
 
 
 def utc_now_iso() -> str:
+    """返回精确到毫秒的当前 UTC 时间字符串，如 2025-06-01T08:00:00.123Z。"""
     return datetime.now(UTC).isoformat(timespec="milliseconds").replace("+00:00", "Z")
 
 
 class _BaseEvent(BaseModel):
+    """所有会话事件的公共父类，提供序号与时间戳两个字段。"""
+
+    # 事件序号，从 1 开始逐条递增，由 SessionStore 校验连续性
     seq: int = Field(ge=1)
+    # 事件创建时间，未传入时自动取当前 UTC 时间
     ts: str = Field(default_factory=utc_now_iso)
 
 
 class SessionStartEvent(_BaseEvent):
     """会话首条事件，记录工作区、模型与冻结的静态前缀信息。"""
 
+    # 事件类型标签，每个子类固定一个值，反序列化时据此区分事件种类
     type: Literal["session_start"] = "session_start"
     session_id: str
     workspace: str
     model: str
     system_prompt: str
+    # 系统提示词与工具定义的短哈希，用来确认请求前缀没有变化
     prefix_hash: str
     tool_names: list[str] = Field(default_factory=list)
 
@@ -37,6 +47,7 @@ class UserMessageEvent(_BaseEvent):
 
     type: Literal["user_message"] = "user_message"
     content: str
+    # 发送时的 UTC 时间与工作目录，写入日志后恢复会话时原样复用
     runtime_context: str = ""
 
 
@@ -45,9 +56,11 @@ class AssistantMessageEvent(_BaseEvent):
 
     type: Literal["assistant_message"] = "assistant_message"
     content: str = ""
+    # 模型返回的思考过程（reasoning_content），不支持的模型为 None
     reasoning: str | None = None
     tool_calls: list[ToolCall] = Field(default_factory=list)
     usage: TokenUsage = Field(default_factory=TokenUsage)
+    # 模型结束本次输出的原因，取自 finish_reason，如 stop、tool_calls
     stop_reason: str | None = None
 
 
@@ -57,6 +70,7 @@ class ApprovalEvent(_BaseEvent):
     type: Literal["approval"] = "approval"
     call_id: str
     tool_name: str
+    # 以下三个字段与 Gatekeeper 返回的 ApprovalDecision 一一对应
     decision: Literal["allow", "ask_approved", "ask_denied", "deny"]
     reason: str = ""
     scope: Literal["once", "session", "rule"] = "rule"
@@ -66,12 +80,15 @@ class ToolResultEvent(_BaseEvent):
     """工具执行结果事件，按 call_id 与工具调用成对记录。"""
 
     type: Literal["tool_result"] = "tool_result"
+    # 与 AssistantMessageEvent.tool_calls 中某次调用的 id 对应
     call_id: str
     tool_name: str
     content: str
     is_error: bool = False
+    # 执行状态：ok、error、denied（被拒绝）、timeout（超时）、cancelled（被取消）
     status: ToolStatus = "ok"
     duration_ms: int = 0
+    # 预留字段，当前没有代码写入，始终为 None
     artifact_path: str | None = None
 
 
@@ -80,6 +97,7 @@ class CompactionEvent(_BaseEvent):
 
     type: Literal["compaction"] = "compaction"
     summary: str
+    # 摘要覆盖到的最后一条事件序号，序号不大于它的事件不再发给模型
     compacted_through_seq: int
     system_prompt: str
     prefix_hash: str
@@ -91,11 +109,13 @@ class ErrorEvent(_BaseEvent):
     """运行过程中发生的可恢复或不可恢复错误事件。"""
 
     type: Literal["error"] = "error"
+    # 机器可读的错误码，如 empty_stream、max_steps
     code: str
     message: str
     recoverable: bool = True
 
 
+# 所有事件类型的联合；按 type 字段的值直接选出对应的事件类来解析
 SessionEvent = Annotated[
     SessionStartEvent
     | UserMessageEvent
@@ -107,6 +127,7 @@ SessionEvent = Annotated[
     Field(discriminator="type"),
 ]
 
+# 模块加载时构建一次解析器，之后逐行解析时复用
 _EVENT_ADAPTER: TypeAdapter[SessionEvent] = TypeAdapter(SessionEvent)
 
 
