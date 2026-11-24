@@ -28,7 +28,7 @@
 - **持久化目录**：默认 `~/.oimate/`（支持 `OIMATE_HOME` 覆盖，便于隔离测试）：
   - `config.toml`：模型、上下文窗口、权限规则
   - `AGENTS.md`：全局个人规则（可选）
-  - `sessions/sessions.db`：Append-only 事件溯源会话日志（SQLite，所有会话共用 `events` 表，主键 `(session_id, seq)`）
+  - `sessions/sessions.db`：Append-only 事件溯源会话日志（SQLite，所有会话共用 `events` 表，主键 `(session_id, sequence)`）
   - `sessions/<session_id>/outputs/<call_id>.txt`：超长工具输出落盘目录
   - `memory/MEMORY.md` 与 `memory/*.md`：可读、可 `grep` 的长期记忆文件（`MEMORY.md` 为索引）
   - `skills/<name>/SKILL.md`：用户自定义与沉淀的 Skills（v0.1 约定 frontmatter 仅支持 `---` 块内的单行 `key: value` 子集：`name`、`description`）

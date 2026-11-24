@@ -156,7 +156,7 @@ class AgentLoop:
             return first
         prefix_hash = compute_prefix_hash(self._base_system_prompt, self._tool_specs)
         event = SessionStartEvent(
-            seq=self.store.next_seq(),
+            sequence=self.store.next_sequence(),
             session_id=self.store.session_id,
             workspace=str(self.workspace),
             model=self.provider.model,
@@ -180,7 +180,7 @@ class AgentLoop:
         self.ensure_started()
         self.store.append(
             UserMessageEvent(
-                seq=self.store.next_seq(),
+                sequence=self.store.next_sequence(),
                 content=user_text,
                 runtime_context=build_runtime_context(self.workspace),
             )
@@ -206,7 +206,7 @@ class AgentLoop:
 
             if response is None:
                 err = ErrorEvent(
-                    seq=self.store.next_seq(),
+                    sequence=self.store.next_sequence(),
                     code="empty_stream",
                     message="Model stream ended without a final response.",
                 )
@@ -217,7 +217,7 @@ class AgentLoop:
             turn_usage = turn_usage + response.usage
             self.store.append(
                 AssistantMessageEvent(
-                    seq=self.store.next_seq(),
+                    sequence=self.store.next_sequence(),
                     content=response.content,
                     reasoning=response.reasoning,
                     tool_calls=list(response.tool_calls),
@@ -259,7 +259,7 @@ class AgentLoop:
                     if pending.id not in completed_ids:
                         self.store.append(
                             ToolResultEvent(
-                                seq=self.store.next_seq(),
+                                sequence=self.store.next_sequence(),
                                 call_id=pending.id,
                                 tool_name=pending.name,
                                 content="Tool execution cancelled by user.",
@@ -271,7 +271,7 @@ class AgentLoop:
                 raise
 
         err = ErrorEvent(
-            seq=self.store.next_seq(),
+            sequence=self.store.next_sequence(),
             code="max_steps",
             message=f"Reached maximum step limit ({self.config.max_steps}) for this turn.",
         )
@@ -288,7 +288,7 @@ class AgentLoop:
             msg = f"Error: invalid tool arguments: {call.arguments['__parse_error__']}"
             ev = self.store.append(
                 ToolResultEvent(
-                    seq=self.store.next_seq(),
+                    sequence=self.store.next_sequence(),
                     call_id=call.id,
                     tool_name=call.name,
                     content=msg,
@@ -314,7 +314,7 @@ class AgentLoop:
             msg = f"Error: unknown tool '{call.name}'."
             ev = self.store.append(
                 ToolResultEvent(
-                    seq=self.store.next_seq(),
+                    sequence=self.store.next_sequence(),
                     call_id=call.id,
                     tool_name=call.name,
                     content=msg,
@@ -342,7 +342,7 @@ class AgentLoop:
         )
         self.store.append(
             ApprovalEvent(
-                seq=self.store.next_seq(),
+                sequence=self.store.next_sequence(),
                 call_id=call.id,
                 tool_name=call.name,
                 decision=decision.decision,
@@ -362,7 +362,7 @@ class AgentLoop:
             content = f"Tool call denied ({decision.decision}): {decision.reason}"
             ev = self.store.append(
                 ToolResultEvent(
-                    seq=self.store.next_seq(),
+                    sequence=self.store.next_sequence(),
                     call_id=call.id,
                     tool_name=call.name,
                     content=content,
@@ -399,7 +399,7 @@ class AgentLoop:
 
         ev = self.store.append(
             ToolResultEvent(
-                seq=self.store.next_seq(),
+                sequence=self.store.next_sequence(),
                 call_id=call.id,
                 tool_name=call.name,
                 content=content,

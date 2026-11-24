@@ -89,7 +89,7 @@ def project_messages(events: list[SessionEvent]) -> list[Message]:
         tail_events = [
             ev
             for ev in events[last_compaction_idx + 1 :]
-            if ev.seq > comp.compacted_through_seq
+            if ev.sequence > comp.compacted_through_sequence
         ]
     else:
         first = events[0]

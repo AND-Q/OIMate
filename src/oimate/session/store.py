@@ -18,15 +18,15 @@ from oimate.session.events import (
 # 所有会话共用 sessions 目录下的同一个数据库文件
 _DB_FILENAME = "sessions.db"
 
-# 每条事件一行，payload 保存完整事件 JSON；type 与 ts 冗余存放，便于直接用 SQL 查看
+# 每条事件一行，payload 保存完整事件 JSON；type 与 created_at 冗余存放，便于直接用 SQL 查看
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS events (
     session_id TEXT NOT NULL,
-    seq INTEGER NOT NULL,
+    sequence INTEGER NOT NULL,
     type TEXT NOT NULL,
-    ts TEXT NOT NULL,
+    created_at TEXT NOT NULL,
     payload TEXT NOT NULL,
-    PRIMARY KEY (session_id, seq)
+    PRIMARY KEY (session_id, sequence)
 )
 """
 
@@ -76,7 +76,7 @@ class SessionStore:
         self.db_path = sessions_dir / _DB_FILENAME
         self.outputs_dir = sessions_dir / session_id / "outputs"
         self._events: list[SessionEvent] = list(existing_events or [])
-        self._next_seq = (self._events[-1].seq + 1) if self._events else 1
+        self._next_sequence = (self._events[-1].sequence + 1) if self._events else 1
 
     @classmethod
     def create(cls, sessions_dir: Path, session_id: str | None = None) -> SessionStore:
@@ -93,18 +93,19 @@ class SessionStore:
         if db_path.is_file():
             with closing(_connect(db_path)) as conn:
                 rows = conn.execute(
-                    "SELECT seq, payload FROM events WHERE session_id = ? ORDER BY seq",
+                    "SELECT sequence, payload FROM events WHERE session_id = ? ORDER BY sequence",
                     (session_id,),
                 ).fetchall()
         if not rows:
             raise FileNotFoundError(f"Session '{session_id}' not found in {db_path}")
         events: list[SessionEvent] = []
-        for seq, payload in rows:
+        for sequence, payload in rows:
             try:
                 events.append(parse_session_event(payload))
             except Exception as exc:
                 raise ValueError(
-                    f"Corrupted event in {db_path} for session '{session_id}' at seq {seq}: {exc}"
+                    f"Corrupted event in {db_path} for session '{session_id}' "
+                    f"at sequence {sequence}: {exc}"
                 ) from exc
         if not isinstance(events[0], SessionStartEvent):
             raise ValueError(
@@ -116,22 +117,30 @@ class SessionStore:
     def events(self) -> list[SessionEvent]:
         return list(self._events)
 
-    def next_seq(self) -> int:
-        return self._next_seq
+    def next_sequence(self) -> int:
+        return self._next_sequence
 
     def append(self, event: SessionEvent) -> SessionEvent:
         """立刻把一条新事件作为新行提交到数据库，绝不修改历史行。"""
-        if event.seq != self._next_seq:
+        if event.sequence != self._next_sequence:
             raise ValueError(
-                f"Expected next seq {self._next_seq}, got {event.seq} for {event.type}."
+                f"Expected next sequence {self._next_sequence}, "
+                f"got {event.sequence} for {event.type}."
             )
         with closing(_connect(self.db_path)) as conn, conn:
             conn.execute(
-                "INSERT INTO events (session_id, seq, type, ts, payload) VALUES (?, ?, ?, ?, ?)",
-                (self.session_id, event.seq, event.type, event.ts, event.model_dump_json()),
+                "INSERT INTO events (session_id, sequence, type, created_at, payload) "
+                "VALUES (?, ?, ?, ?, ?)",
+                (
+                    self.session_id,
+                    event.sequence,
+                    event.type,
+                    event.created_at,
+                    event.model_dump_json(),
+                ),
             )
         self._events.append(event)
-        self._next_seq += 1
+        self._next_sequence += 1
         return event
 
 
@@ -148,7 +157,7 @@ def list_sessions(sessions_dir: Path) -> list[SessionSummary]:
                 e.payload,
                 (SELECT COUNT(*) FROM events AS c WHERE c.session_id = e.session_id)
             FROM events AS e
-            WHERE e.seq = 1 AND e.type = 'session_start'
+            WHERE e.sequence = 1 AND e.type = 'session_start'
             ORDER BY e.session_id DESC
             """
         ).fetchall()
@@ -163,7 +172,7 @@ def list_sessions(sessions_dir: Path) -> list[SessionSummary]:
         summaries.append(
             SessionSummary(
                 session_id=session_id,
-                created_at=first.ts,
+                created_at=first.created_at,
                 workspace=first.workspace,
                 model=first.model,
                 event_count=event_count,

@@ -20,12 +20,12 @@ def utc_now_iso() -> str:
 
 
 class _BaseEvent(BaseModel):
-    """所有会话事件的公共父类，提供序号与时间戳两个字段。"""
+    """所有会话事件的公共父类，提供序号与创建时间两个字段。"""
 
     # 事件序号，从 1 开始逐条递增，由 SessionStore 校验连续性
-    seq: int = Field(ge=1)
+    sequence: int = Field(ge=1)
     # 事件创建时间，未传入时自动取当前 UTC 时间
-    ts: str = Field(default_factory=utc_now_iso)
+    created_at: str = Field(default_factory=utc_now_iso)
 
 
 class SessionStartEvent(_BaseEvent):
@@ -98,7 +98,7 @@ class CompactionEvent(_BaseEvent):
     type: Literal["compaction"] = "compaction"
     summary: str
     # 摘要覆盖到的最后一条事件序号，序号不大于它的事件不再发给模型
-    compacted_through_seq: int
+    compacted_through_sequence: int
     system_prompt: str
     prefix_hash: str
     tokens_before: int = 0

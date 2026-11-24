@@ -25,7 +25,7 @@ def test_session_store_append_and_reopen(tmp_path: Path) -> None:
     store = SessionStore.create(tmp_path, session_id="20261121-000001-abcdef")
     store.append(
         SessionStartEvent(
-            seq=1,
+            sequence=1,
             session_id=store.session_id,
             workspace="/tmp/ws",
             model="test-model",
@@ -34,10 +34,10 @@ def test_session_store_append_and_reopen(tmp_path: Path) -> None:
             tool_names=["read_file", "shell"],
         )
     )
-    store.append(UserMessageEvent(seq=2, content="hi", runtime_context="<runtime_context/>"))
+    store.append(UserMessageEvent(sequence=2, content="hi", runtime_context="<runtime_context/>"))
     store.append(
         AssistantMessageEvent(
-            seq=3,
+            sequence=3,
             content="hello",
             usage=TokenUsage(uncached_input_tokens=25, cache_read_tokens=25, output_tokens=10),
         )
@@ -45,7 +45,7 @@ def test_session_store_append_and_reopen(tmp_path: Path) -> None:
 
     reopened = SessionStore.open(tmp_path, store.session_id)
     assert len(reopened.events) == 3
-    assert reopened.next_seq() == 4
+    assert reopened.next_sequence() == 4
     assert project_messages(reopened.events) == project_messages(store.events)
 
     sessions = list_sessions(tmp_path)
@@ -54,10 +54,10 @@ def test_session_store_append_and_reopen(tmp_path: Path) -> None:
     assert sessions[0].event_count == 3
 
 
-def test_session_store_rejects_out_of_order_seq(tmp_path: Path) -> None:
+def test_session_store_rejects_out_of_order_sequence(tmp_path: Path) -> None:
     store = SessionStore.create(tmp_path, session_id="s1")
-    with pytest.raises(ValueError, match="Expected next seq 1"):
-        store.append(UserMessageEvent(seq=2, content="oops"))
+    with pytest.raises(ValueError, match="Expected next sequence 1"):
+        store.append(UserMessageEvent(sequence=2, content="oops"))
 
 
 def test_sessions_share_one_db_and_list_newest_first(tmp_path: Path) -> None:
@@ -65,7 +65,7 @@ def test_sessions_share_one_db_and_list_newest_first(tmp_path: Path) -> None:
         store = SessionStore.create(tmp_path, session_id=sid)
         store.append(
             SessionStartEvent(
-                seq=1,
+                sequence=1,
                 session_id=sid,
                 workspace="/ws",
                 model="m",
@@ -74,14 +74,14 @@ def test_sessions_share_one_db_and_list_newest_first(tmp_path: Path) -> None:
             )
         )
         for i in range(n_users):
-            store.append(UserMessageEvent(seq=store.next_seq(), content=f"{sid}-{i}"))
+            store.append(UserMessageEvent(sequence=store.next_sequence(), content=f"{sid}-{i}"))
 
     sessions = list_sessions(tmp_path)
     assert [s.session_id for s in sessions] == ["20261121-000002-bbbbbb", "20261121-000001-aaaaaa"]
     assert [s.event_count for s in sessions] == [3, 2]
 
     reopened = SessionStore.open(tmp_path, "20261121-000001-aaaaaa")
-    assert [e.seq for e in reopened.events] == [1, 2]
+    assert [e.sequence for e in reopened.events] == [1, 2]
     assert isinstance(reopened.events[1], UserMessageEvent)
     assert reopened.events[1].content == "20261121-000001-aaaaaa-0"
 
@@ -103,28 +103,28 @@ def test_session_store_rejects_corrupted_db_file(tmp_path: Path) -> None:
 def test_project_messages_is_deterministic_and_respects_compaction() -> None:
     events = [
         SessionStartEvent(
-            seq=1,
+            sequence=1,
             session_id="s1",
             workspace="/ws",
             model="m",
             system_prompt="SYS_V1",
             prefix_hash="h1",
         ),
-        UserMessageEvent(seq=2, content="old q", runtime_context="T1"),
+        UserMessageEvent(sequence=2, content="old q", runtime_context="T1"),
         AssistantMessageEvent(
-            seq=3,
+            sequence=3,
             content="",
             tool_calls=[ToolCall(id="c1", name="read_file", arguments={"path": "a.txt"})],
         ),
-        ToolResultEvent(seq=4, call_id="c1", tool_name="read_file", content="hello"),
+        ToolResultEvent(sequence=4, call_id="c1", tool_name="read_file", content="hello"),
         CompactionEvent(
-            seq=5,
+            sequence=5,
             summary="Summary of old turns",
-            compacted_through_seq=4,
+            compacted_through_sequence=4,
             system_prompt="SYS_V2_WITH_MEMORY",
             prefix_hash="h2",
         ),
-        UserMessageEvent(seq=6, content="new q", runtime_context="T2"),
+        UserMessageEvent(sequence=6, content="new q", runtime_context="T2"),
     ]
     projected_a = project_messages(events)
     projected_b = project_messages(events)
