@@ -18,15 +18,21 @@ from oimate.session.events import (
 # 所有会话共用 sessions 目录下的同一个数据库文件
 _DB_FILENAME = "sessions.db"
 
-# 每条事件一行，payload 保存完整事件 JSON；type 与 created_at 冗余存放，便于直接用 SQL 查看
+# 表结构版本，记录在 PRAGMA user_version 中；修改表结构时递增
+_SCHEMA_VERSION = 1
+
+# 每条事件一行，payload 保存完整事件 JSON；sequence、type 与 created_at 冗余存放，便于用 SQL 查看。
+# id 为全库递增且不复用的行号，供跨会话游标与全文索引引用；
+# (session_id, sequence) 唯一，保证会话内序号不重复，并让并发写同一会话时后写者直接失败。
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS events (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
     session_id TEXT NOT NULL,
     sequence INTEGER NOT NULL,
     type TEXT NOT NULL,
     created_at TEXT NOT NULL,
     payload TEXT NOT NULL,
-    PRIMARY KEY (session_id, sequence)
+    UNIQUE (session_id, sequence)
 )
 """
 
@@ -39,14 +45,26 @@ def generate_session_id() -> str:
 
 
 def _connect(db_path: Path) -> sqlite3.Connection:
-    """打开数据库连接，首次使用时自动建表；文件损坏时转为 ValueError 交给 CLI 友好提示。"""
+    """打开数据库连接，首次使用时自动建表；文件损坏或版本不符时转为 ValueError 交给 CLI 提示。"""
     db_path.parent.mkdir(parents=True, exist_ok=True)
     conn = sqlite3.connect(db_path)
     try:
-        conn.execute(_SCHEMA)
+        # WAL 模式下读写互不阻塞；该设置保存在数据库文件中，之后的连接自动沿用
+        conn.execute("PRAGMA journal_mode = WAL")
+        version = conn.execute("PRAGMA user_version").fetchone()[0]
+        if version == 0:
+            conn.execute(_SCHEMA)
+            conn.execute(f"PRAGMA user_version = {_SCHEMA_VERSION}")
+            version = _SCHEMA_VERSION
     except sqlite3.DatabaseError as exc:
         conn.close()
         raise ValueError(f"Session database {db_path} is unreadable: {exc}") from exc
+    if version != _SCHEMA_VERSION:
+        conn.close()
+        raise ValueError(
+            f"Session database {db_path} has schema version {version}, "
+            f"expected {_SCHEMA_VERSION}."
+        )
     return conn
 
 

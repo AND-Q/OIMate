@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import sqlite3
+from contextlib import closing
 from pathlib import Path
 
 import pytest
@@ -98,6 +100,44 @@ def test_session_store_rejects_corrupted_db_file(tmp_path: Path) -> None:
         SessionStore.open(tmp_path, "s1")
     with pytest.raises(ValueError, match="unreadable"):
         list_sessions(tmp_path)
+
+
+def _start_event(session_id: str) -> SessionStartEvent:
+    return SessionStartEvent(
+        sequence=1,
+        session_id=session_id,
+        workspace="/ws",
+        model="m",
+        system_prompt="SYS",
+        prefix_hash="h",
+    )
+
+
+def test_session_db_records_version_uses_wal_and_assigns_ids(tmp_path: Path) -> None:
+    store_a = SessionStore.create(tmp_path, session_id="a")
+    store_b = SessionStore.create(tmp_path, session_id="b")
+    store_a.append(_start_event("a"))
+    store_b.append(_start_event("b"))
+    store_a.append(UserMessageEvent(sequence=2, content="hi"))
+
+    with closing(sqlite3.connect(store_a.db_path)) as conn:
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == 1
+        assert conn.execute("PRAGMA journal_mode").fetchone()[0] == "wal"
+        rows = conn.execute("SELECT id, session_id, sequence FROM events ORDER BY id").fetchall()
+        assert rows == [(1, "a", 1), (2, "b", 1), (3, "a", 2)]
+        conn.execute("PRAGMA user_version = 99")
+
+    with pytest.raises(ValueError, match="schema version 99"):
+        SessionStore.open(tmp_path, "a")
+
+
+def test_session_db_rejects_duplicate_sequence_from_second_writer(tmp_path: Path) -> None:
+    writer_1 = SessionStore.create(tmp_path, session_id="s1")
+    writer_2 = SessionStore.create(tmp_path, session_id="s1")
+    writer_1.append(_start_event("s1"))
+    with pytest.raises(sqlite3.IntegrityError):
+        writer_2.append(_start_event("s1"))
+    assert len(SessionStore.open(tmp_path, "s1").events) == 1
 
 
 def test_project_messages_is_deterministic_and_respects_compaction() -> None:
