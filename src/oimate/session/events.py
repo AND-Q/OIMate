@@ -127,10 +127,10 @@ SessionEvent = Annotated[
     Field(discriminator="type"),
 ]
 
-# 模块加载时构建一次解析器，之后逐行解析时复用
+# 模块加载时构建一次解析器，之后逐条解析时复用
 _EVENT_ADAPTER: TypeAdapter[SessionEvent] = TypeAdapter(SessionEvent)
 
 
 def parse_session_event(raw_line: str) -> SessionEvent:
-    """将单行 JSONL 文本反序列化为对应的 SessionEvent 实例。"""
+    """将单条事件的 JSON 文本反序列化为对应的 SessionEvent 实例。"""
     return _EVENT_ADAPTER.validate_json(raw_line)

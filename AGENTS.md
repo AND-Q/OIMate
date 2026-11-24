@@ -101,7 +101,7 @@ This file provides guidance to coding agents when working with code in this repo
   - `filesystem.py`：`read_file`
   - `shell.py`：`shell`（异步进程组超时清理）
 - **L2 `src/oimate/session/`, `policy/`, `core/`**：核心 Harness 运行时（零 UI/`rich`/`prompt_toolkit` 依赖）
-  - `session/events.py` & `store.py`：Append-only JSONL 会话存储（`~/.oimate/sessions/<id>.jsonl`，支持 `OIMATE_HOME` 覆盖）与 `SessionStore.open` 恢复
+  - `session/events.py` & `store.py`：Append-only SQLite 会话存储（`~/.oimate/sessions/sessions.db`，标准库 `sqlite3`，所有会话共用 `events` 表，支持 `OIMATE_HOME` 覆盖）与 `SessionStore.open` 恢复
   - `policy/gatekeeper.py`：`allow / ask / deny` 审批与危险 shell 命令硬拦截；"本会话总是允许"仅存进程内存，`resume` 后重置
   - `core/context.py`：不读磁盘的纯函数消息投影 `project_messages`、静态前缀哈希 `compute_prefix_hash`、动态 `runtime_context` 固化
   - `core/loop.py`：`AgentLoop` 主循环、事件流 `HarnessEvent`、`tool_call` 与 `tool_result` 严格成对（含拒绝/错误/取消补写）

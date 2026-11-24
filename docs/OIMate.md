@@ -23,12 +23,12 @@
 ## 2. 技术栈与运行数据目录
 
 - **技术栈**：Python 3.12+，使用 `uv` 管理依赖与虚拟环境。
-- **核心依赖（克制极简）**：`openai`、`httpx`、`pydantic`、`rich`、`prompt-toolkit`；配置读取用标准库 `tomllib`，HTML 文本提取用标准库 `html.parser`。开发工具：`pytest`、`pytest-asyncio`、`ruff`。
+- **核心依赖（克制极简）**：`openai`、`httpx`、`pydantic`、`rich`、`prompt-toolkit`；配置读取用标准库 `tomllib`，会话存储用标准库 `sqlite3`，HTML 文本提取用标准库 `html.parser`。开发工具：`pytest`、`pytest-asyncio`、`ruff`。
 - **模型接入**：v0.1 仅实现 **OpenAI 兼容协议**（覆盖 OpenAI / DeepSeek / Qwen 等），通过 `base_url` + `model` 切换；API Key 从环境变量读取，不写入配置文件。
 - **持久化目录**：默认 `~/.oimate/`（支持 `OIMATE_HOME` 覆盖，便于隔离测试）：
   - `config.toml`：模型、上下文窗口、权限规则
   - `AGENTS.md`：全局个人规则（可选）
-  - `sessions/<session_id>.jsonl`：Append-only 事件溯源会话日志
+  - `sessions/sessions.db`：Append-only 事件溯源会话日志（SQLite，所有会话共用 `events` 表，主键 `(session_id, seq)`）
   - `sessions/<session_id>/outputs/<call_id>.txt`：超长工具输出落盘目录
   - `memory/MEMORY.md` 与 `memory/*.md`：可读、可 `grep` 的长期记忆文件（`MEMORY.md` 为索引）
   - `skills/<name>/SKILL.md`：用户自定义与沉淀的 Skills（v0.1 约定 frontmatter 仅支持 `---` 块内的单行 `key: value` 子集：`name`、`description`）
@@ -49,7 +49,7 @@ L3  Surface & Ops      cli.py, ui/, ops/
 L2  Harness Runtime    core/, session/, policy/        [零 UI 依赖]
     • Agent Loop：工具调用循环、max_steps、Doom-Loop 熔断、优雅取消
     • Context Engine：事件 → Messages 确定性投影、静态前缀冻结、自动压缩
-    • Session Store：Append-only JSONL、Resume、Spill-on-Write
+    • Session Store：Append-only SQLite、Resume、Spill-on-Write
     • Policy：PreToolUse Hooks → Gatekeeper(allow/ask/deny) → Execute → PostToolUse Hooks
         │                         │
         ▼                         ▼
@@ -74,7 +74,7 @@ L1  Capability & Knowledge        L0  Model Provider
 每条不变量都必须有对应的自动化测试（使用 MockModelAdapter）。
 
 1. **事件溯源是唯一事实源**
-   - 会话 JSONL 只追加，不修改历史行。事件类型：`session_start`、`user_message`、`assistant_message`（含可选 `reasoning`、tool calls 与 usage）、`tool_result`、`approval`、`compaction`、`error`。
+   - 会话事件在 SQLite 中只追加（每条事件 `INSERT` 一行并立即提交），不修改历史行。事件类型：`session_start`、`user_message`、`assistant_message`（含可选 `reasoning`、tool calls 与 usage）、`tool_result`、`approval`、`compaction`、`error`。
    - 发给模型的 Messages 由事件流确定性投影生成（自最近一次 `compaction` 起）；投影为纯函数、不读磁盘，同一事件流投影结果必须字节级一致。
    - 冻结后的静态前缀快照（`system_prompt` 与 `prefix_hash`）直接固化在 `session_start` 与 `compaction` 事件中；动态上下文（时间、工作区状态、提醒）在写入 `user_message` 事件时就**固化进事件**，投影时不重新计算。
    - 由此天然支持 `resume`、`trace` 与回放测试。
@@ -106,7 +106,7 @@ L1  Capability & Knowledge        L0  Model Provider
 6. **循环护栏与优雅取消**
    - 单轮强制 `max_steps` 上限。
    - Doom-Loop 检测：同一工具 + 相同参数连续失败 3 次时注入换策略提示，5 次时终止本轮。
-   - `Ctrl+C` 中断当前轮次而不退出程序；为未完成的 tool call 补写 `cancelled` 结果，JSONL 始终保持可恢复状态。
+   - `Ctrl+C` 中断当前轮次而不退出程序；为未完成的 tool call 补写 `cancelled` 结果，会话日志始终保持可恢复状态。
 
 ---
 
@@ -143,7 +143,7 @@ OIMate/
 │   │   └── skill-distill/SKILL.md   # 经用户确认，将成功流程沉淀为新 Skill
 │   ├── session/                     # L2
 │   │   ├── events.py                # 事件 Pydantic Schema
-│   │   └── store.py                 # Append-only JSONL、Resume、Spill-on-Write
+│   │   └── store.py                 # Append-only SQLite、Resume、Spill-on-Write
 │   ├── policy/                      # L2
 │   │   ├── gatekeeper.py            # allow / ask / deny 规则与危险命令识别
 │   │   └── hooks.py                 # Pre/PostToolUse 管道、WorkspaceBoundary、ReadBeforeEdit、SecretRedaction
@@ -186,7 +186,7 @@ OIMate/
 
 1. **M1：最小可用闭环（Walking Skeleton）**
    - 范围：`pyproject.toml`、`config.py`、`providers/`（OpenAI 兼容 + Mock）、`session/`（追加 + Resume）、`core/loop.py`（基础循环）、`read_file` + `shell`、Gatekeeper 的 ask 交互、最简流式终端、`oimate` / `oimate resume`。
-   - 验证：`pytest` 覆盖 usage 归一化、JSONL 追加 / 恢复、Mock 多轮工具调用；用真实 API 完成一次"读文件 + 执行命令"的对话并成功 resume；`ruff check .` 无报错。
+   - 验证：`pytest` 覆盖 usage 归一化、会话追加 / 恢复、Mock 多轮工具调用；用真实 API 完成一次"读文件 + 执行命令"的对话并成功 resume；`ruff check .` 无报错。
 2. **M2：Harness 核心加固**
    - 范围：`core/context.py`（纯函数投影 + 前缀快照与哈希）、Spill-on-Write、`core/compaction.py`（安全边界切分）、`policy/hooks.py`（WorkspaceBoundary、ReadBeforeEdit、SecretRedaction）、Doom-Loop、取消与 tool call / result 成对补写。
    - 验证：第 4 节每条不变量各有集成测试，包括前缀字节不变断言、压缩安全切分与新快照投影正确、中断后 resume 的 Messages 合法、路径越界与密钥脱敏。

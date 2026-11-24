@@ -1,8 +1,10 @@
-"""JSONL 格式的会话持久化存储，支持只追加写入与按 session_id 恢复。"""
+"""SQLite 格式的会话持久化存储，支持只追加写入与按 session_id 恢复。"""
 
 from __future__ import annotations
 
 import secrets
+import sqlite3
+from contextlib import closing
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -13,6 +15,21 @@ from oimate.session.events import (
     parse_session_event,
 )
 
+# 所有会话共用 sessions 目录下的同一个数据库文件
+_DB_FILENAME = "sessions.db"
+
+# 每条事件一行，payload 保存完整事件 JSON；type 与 ts 冗余存放，便于直接用 SQL 查看
+_SCHEMA = """
+CREATE TABLE IF NOT EXISTS events (
+    session_id TEXT NOT NULL,
+    seq INTEGER NOT NULL,
+    type TEXT NOT NULL,
+    ts TEXT NOT NULL,
+    payload TEXT NOT NULL,
+    PRIMARY KEY (session_id, seq)
+)
+"""
+
 
 def generate_session_id() -> str:
     """生成带 UTC 时间戳与随机后缀的会话 ID。"""
@@ -21,12 +38,23 @@ def generate_session_id() -> str:
     return f"{stamp}-{suffix}"
 
 
+def _connect(db_path: Path) -> sqlite3.Connection:
+    """打开数据库连接，首次使用时自动建表；文件损坏时转为 ValueError 交给 CLI 友好提示。"""
+    db_path.parent.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(db_path)
+    try:
+        conn.execute(_SCHEMA)
+    except sqlite3.DatabaseError as exc:
+        conn.close()
+        raise ValueError(f"Session database {db_path} is unreadable: {exc}") from exc
+    return conn
+
+
 @dataclass(frozen=True)
 class SessionSummary:
     """用于列举历史会话的摘要信息。"""
 
     session_id: str
-    path: Path
     created_at: str
     workspace: str
     model: str
@@ -34,7 +62,7 @@ class SessionSummary:
 
 
 class SessionStore:
-    """管理单个会话对应的 JSONL 日志文件。"""
+    """管理单个会话在 SQLite 数据库中的事件记录。"""
 
     def __init__(
         self,
@@ -45,7 +73,7 @@ class SessionStore:
     ) -> None:
         self.sessions_dir = sessions_dir
         self.session_id = session_id
-        self.path = sessions_dir / f"{session_id}.jsonl"
+        self.db_path = sessions_dir / _DB_FILENAME
         self.outputs_dir = sessions_dir / session_id / "outputs"
         self._events: list[SessionEvent] = list(existing_events or [])
         self._next_seq = (self._events[-1].seq + 1) if self._events else 1
@@ -59,24 +87,29 @@ class SessionStore:
 
     @classmethod
     def open(cls, sessions_dir: Path, session_id: str) -> SessionStore:
-        """从磁盘读取并校验已有会话日志，用于恢复历史会话。"""
-        path = sessions_dir / f"{session_id}.jsonl"
-        if not path.is_file():
-            raise FileNotFoundError(f"Session '{session_id}' not found at {path}")
+        """从数据库读取并校验已有会话事件，用于恢复历史会话。"""
+        db_path = sessions_dir / _DB_FILENAME
+        rows: list[tuple[int, str]] = []
+        if db_path.is_file():
+            with closing(_connect(db_path)) as conn:
+                rows = conn.execute(
+                    "SELECT seq, payload FROM events WHERE session_id = ? ORDER BY seq",
+                    (session_id,),
+                ).fetchall()
+        if not rows:
+            raise FileNotFoundError(f"Session '{session_id}' not found in {db_path}")
         events: list[SessionEvent] = []
-        with path.open("r", encoding="utf-8") as f:
-            for lineno, raw in enumerate(f, start=1):
-                line = raw.strip()
-                if not line:
-                    continue
-                try:
-                    events.append(parse_session_event(line))
-                except Exception as exc:
-                    raise ValueError(
-                        f"Corrupted event in {path} at line {lineno}: {exc}"
-                    ) from exc
-        if not events or not isinstance(events[0], SessionStartEvent):
-            raise ValueError(f"Session file {path} does not start with a session_start event.")
+        for seq, payload in rows:
+            try:
+                events.append(parse_session_event(payload))
+            except Exception as exc:
+                raise ValueError(
+                    f"Corrupted event in {db_path} for session '{session_id}' at seq {seq}: {exc}"
+                ) from exc
+        if not isinstance(events[0], SessionStartEvent):
+            raise ValueError(
+                f"Session '{session_id}' in {db_path} does not start with a session_start event."
+            )
         return cls(sessions_dir=sessions_dir, session_id=session_id, existing_events=events)
 
     @property
@@ -87,44 +120,53 @@ class SessionStore:
         return self._next_seq
 
     def append(self, event: SessionEvent) -> SessionEvent:
-        """立刻把一条新事件追加写入磁盘文件末尾，绝不修改历史行。"""
+        """立刻把一条新事件作为新行提交到数据库，绝不修改历史行。"""
         if event.seq != self._next_seq:
             raise ValueError(
                 f"Expected next seq {self._next_seq}, got {event.seq} for {event.type}."
             )
-        self.sessions_dir.mkdir(parents=True, exist_ok=True)
-        line = event.model_dump_json()
-        with self.path.open("a", encoding="utf-8") as f:
-            f.write(line + "\n")
-            f.flush()
+        with closing(_connect(self.db_path)) as conn, conn:
+            conn.execute(
+                "INSERT INTO events (session_id, seq, type, ts, payload) VALUES (?, ?, ?, ?, ?)",
+                (self.session_id, event.seq, event.type, event.ts, event.model_dump_json()),
+            )
         self._events.append(event)
         self._next_seq += 1
         return event
 
 
 def list_sessions(sessions_dir: Path) -> list[SessionSummary]:
-    """扫描并列出已有会话，按文件名时间倒序排列，最新的排在最前。"""
-    if not sessions_dir.is_dir():
+    """列出已有会话，按 session_id 倒序排列，最新的排在最前。"""
+    db_path = sessions_dir / _DB_FILENAME
+    if not db_path.is_file():
         return []
+    with closing(_connect(db_path)) as conn:
+        rows = conn.execute(
+            """
+            SELECT
+                e.session_id,
+                e.payload,
+                (SELECT COUNT(*) FROM events AS c WHERE c.session_id = e.session_id)
+            FROM events AS e
+            WHERE e.seq = 1 AND e.type = 'session_start'
+            ORDER BY e.session_id DESC
+            """
+        ).fetchall()
     summaries: list[SessionSummary] = []
-    for path in sorted(sessions_dir.glob("*.jsonl"), reverse=True):
+    for session_id, payload, event_count in rows:
         try:
-            lines = [ln for ln in path.read_text(encoding="utf-8").splitlines() if ln.strip()]
-            if not lines:
-                continue
-            first = parse_session_event(lines[0])
-            if not isinstance(first, SessionStartEvent):
-                continue
-            summaries.append(
-                SessionSummary(
-                    session_id=first.session_id,
-                    path=path,
-                    created_at=first.ts,
-                    workspace=first.workspace,
-                    model=first.model,
-                    event_count=len(lines),
-                )
-            )
+            first = parse_session_event(payload)
         except Exception:
             continue
+        if not isinstance(first, SessionStartEvent):
+            continue
+        summaries.append(
+            SessionSummary(
+                session_id=session_id,
+                created_at=first.ts,
+                workspace=first.workspace,
+                model=first.model,
+                event_count=event_count,
+            )
+        )
     return summaries

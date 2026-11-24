@@ -1,4 +1,4 @@
-"""L2 会话存储层，提供只追加写入的 JSONL 会话日志。"""
+"""L2 会话存储层，提供只追加写入的 SQLite 会话日志。"""
 
 from oimate.session.events import (
     ApprovalEvent,

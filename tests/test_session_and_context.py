@@ -1,4 +1,4 @@
-"""测试只追加写入的 JSONL 会话存储与消息列表拼装。"""
+"""测试只追加写入的 SQLite 会话存储与消息列表拼装。"""
 
 from __future__ import annotations
 
@@ -58,6 +58,46 @@ def test_session_store_rejects_out_of_order_seq(tmp_path: Path) -> None:
     store = SessionStore.create(tmp_path, session_id="s1")
     with pytest.raises(ValueError, match="Expected next seq 1"):
         store.append(UserMessageEvent(seq=2, content="oops"))
+
+
+def test_sessions_share_one_db_and_list_newest_first(tmp_path: Path) -> None:
+    for sid, n_users in (("20261121-000001-aaaaaa", 1), ("20261121-000002-bbbbbb", 2)):
+        store = SessionStore.create(tmp_path, session_id=sid)
+        store.append(
+            SessionStartEvent(
+                seq=1,
+                session_id=sid,
+                workspace="/ws",
+                model="m",
+                system_prompt="SYS",
+                prefix_hash="h",
+            )
+        )
+        for i in range(n_users):
+            store.append(UserMessageEvent(seq=store.next_seq(), content=f"{sid}-{i}"))
+
+    sessions = list_sessions(tmp_path)
+    assert [s.session_id for s in sessions] == ["20261121-000002-bbbbbb", "20261121-000001-aaaaaa"]
+    assert [s.event_count for s in sessions] == [3, 2]
+
+    reopened = SessionStore.open(tmp_path, "20261121-000001-aaaaaa")
+    assert [e.seq for e in reopened.events] == [1, 2]
+    assert isinstance(reopened.events[1], UserMessageEvent)
+    assert reopened.events[1].content == "20261121-000001-aaaaaa-0"
+
+
+def test_session_store_open_missing_session(tmp_path: Path) -> None:
+    with pytest.raises(FileNotFoundError):
+        SessionStore.open(tmp_path, "no-such-session")
+    assert list_sessions(tmp_path) == []
+
+
+def test_session_store_rejects_corrupted_db_file(tmp_path: Path) -> None:
+    SessionStore.create(tmp_path, session_id="s1").db_path.write_text("not a database")
+    with pytest.raises(ValueError, match="unreadable"):
+        SessionStore.open(tmp_path, "s1")
+    with pytest.raises(ValueError, match="unreadable"):
+        list_sessions(tmp_path)
 
 
 def test_project_messages_is_deterministic_and_respects_compaction() -> None:
