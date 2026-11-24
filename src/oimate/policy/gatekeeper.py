@@ -72,6 +72,8 @@ class Gatekeeper:
         ]
 
     def _check_dangerous_shell(self, command: str) -> str | None:
+        # 给它一条 shell 命令，它检查命令是否命中任何一条危险规则。
+        # 命中就返回拒绝原因，没命中就返回 None。
         for label, pattern in (*DEFAULT_DENY_SHELL_PATTERNS, *self._extra_deny_patterns):
             if pattern.search(command):
                 return f"Blocked dangerous shell command ({label})."
