@@ -56,7 +56,7 @@ L2  Harness Runtime    core/, session/, policy/        [零 UI 依赖]
 L1  Capability & Knowledge        L0  Model Provider
     tools/, knowledge/,               providers/
     builtin_skills/                   • OpenAI 兼容适配（流式、tool calls、usage 归一化）
-    • 8 个原语工具 + 3 个元工具        • MockModelAdapter（脚本化输出，用于确定性测试）
+    • 8 个原语工具 + 3 个元工具        • ModelAdapter 协议与归一化数据类型
     • Tool 协议 + 注册表
     • Skills 索引与加载、Memory 读写
 ```
@@ -116,7 +116,7 @@ L1  Capability & Knowledge        L0  Model Provider
 OIMate/
 ├── pyproject.toml
 ├── README.md
-├── AGENTS.md / CLAUDE.md
+├── AGENTS.md
 ├── docs/
 │   └── OIMate.md
 ├── config.example.toml
@@ -126,8 +126,7 @@ OIMate/
 │   ├── config.py                    # ~/.oimate/config.toml + 环境变量
 │   ├── providers/                   # L0
 │   │   ├── base.py                  # ModelAdapter 协议、Message、StreamChunk、TokenUsage
-│   │   ├── openai_compat.py         # OpenAI 兼容协议（流式、tool calls、usage 归一化）
-│   │   └── mock.py                  # 脚本化 MockModelAdapter
+│   │   └── openai_compat.py         # OpenAI 兼容协议（流式、tool calls、usage 归一化）
 │   ├── tools/                       # L1
 │   │   ├── base.py                  # Tool 协议、ToolResult、按名称排序的注册表
 │   │   ├── filesystem.py            # read_file, write_file, edit_file, glob, grep
@@ -158,7 +157,7 @@ OIMate/
 │       └── eval_runner.py           # 真实模型评测执行与报告
 ├── evals/
 │   └── tasks/                       # 5 个可复现任务（TOML，含确定性检查器）
-└── tests/                           # 单元测试 + 不变量集成测试（全部使用 Mock，零 API 成本）
+└── tests/                           # 单元测试 + 不变量集成测试（含 mock_provider.py，零 API 成本）
 ```
 
 **测试与评测的分工**
@@ -185,7 +184,7 @@ OIMate/
 按"先跑通、再加固"推进：M1 结束时就要能真实对话。
 
 1. **M1：最小可用闭环（Walking Skeleton）**
-   - 范围：`pyproject.toml`、`config.py`、`providers/`（OpenAI 兼容 + Mock）、`session/`（追加 + Resume）、`core/loop.py`（基础循环）、`read_file` + `shell`、Gatekeeper 的 ask 交互、最简流式终端、`oimate` / `oimate resume`。
+   - 范围：`pyproject.toml`、`config.py`、`providers/`（OpenAI 兼容）、`tests/mock_provider.py`、`session/`（追加 + Resume）、`core/loop.py`（基础循环）、`read_file` + `shell`、Gatekeeper 的 ask 交互、最简流式终端、`oimate` / `oimate resume`。
    - 验证：`pytest` 覆盖 usage 归一化、会话追加 / 恢复、Mock 多轮工具调用；用真实 API 完成一次"读文件 + 执行命令"的对话并成功 resume；`ruff check .` 无报错。
 2. **M2：Harness 核心加固**
    - 范围：`core/context.py`（纯函数投影 + 前缀快照与哈希）、Spill-on-Write、`core/compaction.py`（安全边界切分）、`policy/hooks.py`（WorkspaceBoundary、ReadBeforeEdit、SecretRedaction）、Doom-Loop、取消与 tool call / result 成对补写。

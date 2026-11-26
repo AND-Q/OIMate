@@ -49,10 +49,12 @@ def _connect(db_path: Path) -> sqlite3.Connection:
     db_path.parent.mkdir(parents=True, exist_ok=True)
     conn = sqlite3.connect(db_path)
     try:
-        # WAL 模式下读写互不阻塞；该设置保存在数据库文件中，之后的连接自动沿用
-        conn.execute("PRAGMA journal_mode = WAL")
+        # 并发写锁争用时短暂等待，避免直接报 database is locked
+        conn.execute("PRAGMA busy_timeout = 5000")
         version = conn.execute("PRAGMA user_version").fetchone()[0]
         if version == 0:
+            # WAL 模式保存在数据库文件头中，仅需首次建库时开启，避免纯读路径触发写锁
+            conn.execute("PRAGMA journal_mode = WAL")
             conn.execute(_SCHEMA)
             conn.execute(f"PRAGMA user_version = {_SCHEMA_VERSION}")
             version = _SCHEMA_VERSION
@@ -163,7 +165,7 @@ class SessionStore:
 
 
 def list_sessions(sessions_dir: Path) -> list[SessionSummary]:
-    """列出已有会话，按 session_start 事件的写入先后倒序排列，最新创建的排在最前。"""
+    """列出已有会话，按最近活跃（最新写入事件）倒序排列，最近活跃的排在最前。"""
     db_path = sessions_dir / _DB_FILENAME
     if not db_path.is_file():
         return []
@@ -173,10 +175,12 @@ def list_sessions(sessions_dir: Path) -> list[SessionSummary]:
             SELECT
                 e.session_id,
                 e.payload,
-                (SELECT COUNT(*) FROM events AS c WHERE c.session_id = e.session_id)
+                COUNT(c.id) AS event_count
             FROM events AS e
+            JOIN events AS c ON c.session_id = e.session_id
             WHERE e.sequence = 1 AND e.type = 'session_start'
-            ORDER BY e.id DESC
+            GROUP BY e.session_id, e.payload
+            ORDER BY MAX(c.id) DESC
             """
         ).fetchall()
     summaries: list[SessionSummary] = []

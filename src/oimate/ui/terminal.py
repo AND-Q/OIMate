@@ -91,8 +91,8 @@ class TerminalUI:
             Panel(
                 f"[bold]OIMate[/bold]  ({mode_label})\n"
                 f"Session:   [cyan]{start_ev.session_id}[/cyan]\n"
-                f"Model:     [green]{start_ev.model}[/green]\n"
-                f"Workspace: {start_ev.workspace}\n"
+                f"Model:     [green]{loop.provider.model}[/green]\n"
+                f"Workspace: {loop.workspace}\n"
                 f"Prefix:    [dim]{start_ev.prefix_hash}[/dim]\n"
                 f"Commands:  [dim]/help  /usage  /exit[/dim]",
                 border_style="blue",
