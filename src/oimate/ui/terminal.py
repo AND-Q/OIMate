@@ -104,6 +104,7 @@ class TerminalUI:
         if resumed:
             self._print_resume_summary(loop)
 
+        # 主循环
         while True:
             try:
                 user_text = (await self._input_session.prompt_async("\n> ")).strip()
@@ -168,8 +169,8 @@ class TerminalUI:
 
     async def _run_single_turn(self, loop: AgentLoop, user_text: str) -> None:
         """执行单轮对话，订阅 AgentLoop 的事件流并渲染到终端"""
-        in_reasoning = False
-        printed_text = False
+        in_reasoning = False # 标记当前是否处于助手思考输出阶段，便于换行与样式处理
+        printed_text = False # 标记当前是否已经打印过助手文本输出，便于换行处理
 
         async for event in loop.run_turn(user_text):
             if isinstance(event, ReasoningDeltaEvent):

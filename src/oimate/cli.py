@@ -22,11 +22,12 @@ from oimate.ui.terminal import TerminalUI
 
 
 def build_default_registry() -> ToolRegistry:
-    """注册 M1 内置的基础工具，ToolRegistry 会自动按名称排序"""
+    """注册 M1 版本的内置基础工具，ToolRegistry 会自动按名称排序"""
     return ToolRegistry([ReadFileTool(), ShellTool()])
 
 
 def _add_common_flags(parser: argparse.ArgumentParser) -> None:
+    """给解析器添加 --model、--base-url、--api-key-env、--workspace 四个通用参数"""
     parser.add_argument("--model", help="Override model name (e.g. deepseek-chat, gpt-4o-mini).")
     parser.add_argument("--base-url", help="Override OpenAI-compatible API base URL.")
     parser.add_argument(
@@ -67,6 +68,7 @@ def _build_loop(
     workspace: Path,
     ui: TerminalUI,
 ) -> AgentLoop:
+    """创建模型适配器、工具注册表与 Gatekeeper，组装成 AgentLoop；找不到 API Key 时报错"""
     api_key = config.resolve_api_key()
     provider = OpenAICompatAdapter(
         api_key=api_key,
@@ -87,6 +89,7 @@ def _build_loop(
 
 
 async def _run_async(args: argparse.Namespace) -> int:
+    """按子命令新建或恢复会话并启动终端界面，返回进程退出码"""
     console = Console()
     ui = TerminalUI(console=console)
     config = load_config(
