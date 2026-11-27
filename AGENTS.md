@@ -85,7 +85,7 @@ This file provides guidance to coding agents when working with code in this repo
 
 ### 2. 参考源码目录（`Reference/`）
 - **除非有明确需求，否则禁止擅自读取 `Reference/` 目录下的任何文件。**
-- `Reference/` 目录下的外部项目源码（`claude-code`、`dsh`、`pi`、`openclaw`、`hermes`）**仅作源码阅读与架构参考**，禁止安装依赖、构建、测试或运行其中的任何代码。
+- `Reference/` 目录下的外部项目源码（`claude-code`、`dsh`、`pi`、`openclaw`、`hermes`、`PaperAgent`）**仅作源码阅读与架构参考**，禁止安装依赖、构建、测试或运行其中的任何代码。
 
 ### 3. 开发阶段不做向后兼容
 - 当前处于早期开发阶段，调整数据结构、配置或会话格式时保持代码简洁，不添加旧格式兼容或迁移逻辑。
