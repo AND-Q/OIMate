@@ -1,6 +1,6 @@
 # OIMate TODO List
 
-## [ ] 1. Pre/PostToolUse Hook 管道
+## [x] 1. Pre/PostToolUse Hook 管道
 
 - **需求描述**：
   - 在 L2 建立内置 Python Hook 管道，让安全校验与输出处理以统一拦截链执行，保持 L1 工具无状态。
