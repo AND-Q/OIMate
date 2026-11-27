@@ -39,23 +39,24 @@ from oimate.session.store import SessionStore
 from oimate.tools.base import ToolContext, ToolRegistry
 
 
+# Harness 事件类
 @dataclass(frozen=True)
 class TextDeltaEvent:
-    """流式输出的正文增量事件，供 UI 实时打印。"""
+    """流式输出的正文增量事件，供 UI 实时打印。（模型每吐出一小段正文）"""
 
     text: str
 
 
 @dataclass(frozen=True)
 class ReasoningDeltaEvent:
-    """流式输出的思考过程增量事件，供 UI 实时打印。"""
+    """流式输出的思考过程增量事件，供 UI 实时打印。（模型每吐出一小段思考过程）"""
 
     text: str
 
 
 @dataclass(frozen=True)
 class AssistantDoneEvent:
-    """单次模型调用结束事件，包含完整响应与本次 Token 用量。"""
+    """单次模型调用结束事件，包含完整响应与本次 Token 用量。（一次模型调用结束）"""
 
     content: str
     reasoning: str | None
@@ -65,7 +66,7 @@ class AssistantDoneEvent:
 
 @dataclass(frozen=True)
 class ToolStartEvent:
-    """工具即将开始执行事件，携带调用 ID、工具名与参数。"""
+    """工具即将开始执行事件，携带调用 ID、工具名与参数。（一个工具开始执行）"""
 
     call_id: str
     tool_name: str
@@ -74,7 +75,7 @@ class ToolStartEvent:
 
 @dataclass(frozen=True)
 class ToolApprovalEvent:
-    """Gatekeeper 对当前工具调用的审批结果事件。"""
+    """Gatekeeper 对当前工具调用的审批结果事件。（审批出结果）"""
 
     call_id: str
     tool_name: str
@@ -85,7 +86,7 @@ class ToolApprovalEvent:
 
 @dataclass(frozen=True)
 class ToolFinishEvent:
-    """单次工具调用结束事件，携带输出结果、状态与耗时。"""
+    """单次工具调用结束事件，携带输出结果、状态与耗时。（一个工具执行结束）"""
 
     call_id: str
     tool_name: str
@@ -97,7 +98,7 @@ class ToolFinishEvent:
 
 @dataclass(frozen=True)
 class TurnDoneEvent:
-    """本轮用户对话结束事件，汇总总步数与累计 Token 用量。"""
+    """本轮用户对话结束事件，汇总总步数与累计 Token 用量。（一轮正常结束）"""
 
     steps: int
     usage: TokenUsage
@@ -106,7 +107,7 @@ class TurnDoneEvent:
 
 @dataclass(frozen=True)
 class TurnErrorEvent:
-    """本轮对话执行出错事件，携带错误码与说明。"""
+    """本轮对话执行出错事件，携带错误码与说明。（一轮出错）"""
 
     code: str
     message: str
@@ -138,22 +139,26 @@ class AgentLoop:
         config: Config,
         system_prompt: str = DEFAULT_SYSTEM_PROMPT,
     ) -> None:
-        self.provider = provider
-        self.store = store
-        self.registry = registry
-        self.gatekeeper = gatekeeper
-        self.workspace = workspace.resolve()
-        self.config = config
-        self._base_system_prompt = system_prompt
+        self.provider = provider # 模型适配器，负责与 LLM 交互
+        self.store = store  # 会话事件存储器，负责记录所有对话与工具调用的事件
+        self.registry = registry # 工具注册表，负责管理所有可用的 L1 工具
+        self.gatekeeper = gatekeeper # 审批器，负责对工具调用进行权限检查
+        self.workspace = workspace.resolve() # 工作目录，所有工具调用的相对路径都基于此目录
+        self.config = config # 配置对象，包含超时、最大步数等参数
+        self._base_system_prompt = system_prompt # 系统提示词，作为 LLM 的初始上下文
+        # 生成工具规格列表，用于传递给 LLM，描述可用工具及其参数
         self._tool_specs = tool_specs_from_registry(registry)
 
     def ensure_started(self) -> SessionStartEvent:
         """如果是新会话，先写入第一条 session_start 事件记录元信息。"""
         existing = self.store.events
+        # 如果已经有 session_start 事件，直接返回第一条
         if existing:
             first = existing[0]
             assert isinstance(first, SessionStartEvent)
             return first
+        
+        # 否则创建新的 session_start 事件，写入会话元信息
         prefix_hash = compute_prefix_hash(self._base_system_prompt, self._tool_specs)
         event = SessionStartEvent(
             sequence=self.store.next_sequence(),
@@ -165,6 +170,7 @@ class AgentLoop:
             tool_names=self.registry.names(),
         )
         self.store.append(event)
+
         return event
 
     def session_usage(self) -> TokenUsage:
@@ -177,7 +183,13 @@ class AgentLoop:
 
     async def run_turn(self, user_text: str) -> AsyncIterator[HarnessEvent]:
         """执行一轮用户对话，直到模型给出最终回复、达到 max_steps 上限或被中断。"""
+        
+        # 确保会话已经启动
+        # 如果是新会话，就先写入第一条 SessionStartEvent，序号是 1
+        # 如果是已有会话，它什么也不写
         self.ensure_started()
+        
+        # 写入用户消息
         self.store.append(
             UserMessageEvent(
                 sequence=self.store.next_sequence(),
@@ -186,16 +198,21 @@ class AgentLoop:
             )
         )
 
+        # 累计这一轮用掉的 Token
         turn_usage = TokenUsage()
+        # 工具执行时需要的环境信息
         tool_ctx = ToolContext(
             workspace=self.workspace,
             shell_timeout_s=self.config.shell_timeout_s,
         )
-
+        # 步数循环
         for step in range(1, self.config.max_steps + 1):
+            # 把全部历史事件拼成消息列表
             messages = project_messages(self.store.events)
+            # 用来存放模型的完整回复（先设置为None）
             response: ModelResponse | None = None
 
+            # 调用模型，接收流式输出
             async for chunk in self.provider.stream(messages, self._tool_specs):
                 if isinstance(chunk, TextDeltaChunk):
                     yield TextDeltaEvent(text=chunk.text)
@@ -204,6 +221,7 @@ class AgentLoop:
                 elif isinstance(chunk, ResponseDoneChunk):
                     response = chunk.response
 
+            # 没有收到完整回复
             if response is None:
                 err = ErrorEvent(
                     sequence=self.store.next_sequence(),
@@ -213,8 +231,9 @@ class AgentLoop:
                 self.store.append(err)
                 yield TurnErrorEvent(code=err.code, message=err.message)
                 return
-
+            # 累加这一步的 Token 用量
             turn_usage = turn_usage + response.usage
+            # 写入模型回复进入会话记录
             self.store.append(
                 AssistantMessageEvent(
                     sequence=self.store.next_sequence(),
@@ -225,6 +244,7 @@ class AgentLoop:
                     stop_reason=response.stop_reason,
                 )
             )
+            # 通知终端“这次调用结束了”
             yield AssistantDoneEvent(
                 content=response.content,
                 reasoning=response.reasoning,
@@ -232,6 +252,7 @@ class AgentLoop:
                 usage=response.usage,
             )
 
+            # 没有工具调用，这一轮结束
             if not response.tool_calls:
                 yield TurnDoneEvent(
                     steps=step,
@@ -241,7 +262,9 @@ class AgentLoop:
                 return
 
             # 保证每个 tool_call 都一定对应一条 tool_result 事件，即使失败或取消也会补写。
+            # 记录当前这批工具调用中已经完成的调用 ID
             completed_ids: set[str] = set()
+
             try:
                 for call in response.tool_calls:
                     yield ToolStartEvent(
@@ -249,11 +272,18 @@ class AgentLoop:
                         tool_name=call.name,
                         arguments=call.arguments,
                     )
+                    # 真正处理这个调用，它返回之前，一定已经写好了这个调用的 tool_result
+                    # 它返回一个 _ToolStepOutcome，里面有两个事件：
+                    # approval（审批结果，可能是 None）和 finish（执行结果）。
                     result_ev = await self._execute_single_call(call, tool_ctx)
+
                     completed_ids.add(call.id)
+
                     if result_ev.approval is not None:
                         yield result_ev.approval
                     yield result_ev.finish
+
+            # 用户在工具执行期间按 Ctrl+C 取消时补写结果
             except asyncio.CancelledError:
                 for pending in response.tool_calls:
                     if pending.id not in completed_ids:
@@ -269,7 +299,7 @@ class AgentLoop:
                             )
                         )
                 raise
-
+        # 步数用完
         err = ErrorEvent(
             sequence=self.store.next_sequence(),
             code="max_steps",
@@ -284,6 +314,7 @@ class AgentLoop:
         call: ToolCall,
         tool_ctx: ToolContext,
     ) -> _ToolStepOutcome:
+        # 第1种情况：参数不合法
         if "__parse_error__" in call.arguments:
             msg = f"Error: invalid tool arguments: {call.arguments['__parse_error__']}"
             ev = self.store.append(
@@ -308,7 +339,7 @@ class AgentLoop:
                     duration_ms=0,
                 ),
             )
-
+        # 第2种情况：工具不存在
         tool = self.registry.get(call.name)
         if tool is None:
             msg = f"Error: unknown tool '{call.name}'."
@@ -334,7 +365,9 @@ class AgentLoop:
                     duration_ms=0,
                 ),
             )
-
+        
+        # 到这里，一定可以找到工具了
+        # 审批
         decision = await self.gatekeeper.authorize(
             call_id=call.id,
             tool=tool,
@@ -358,6 +391,7 @@ class AgentLoop:
             scope=decision.scope,
         )
 
+        # 被拒绝
         if not decision.permitted:
             content = f"Tool call denied ({decision.decision}): {decision.reason}"
             ev = self.store.append(
@@ -383,6 +417,7 @@ class AgentLoop:
                 ),
             )
 
+        # 执行工具
         t0 = time.monotonic()
         try:
             res = await tool.execute(call.arguments, tool_ctx)
@@ -423,5 +458,7 @@ class AgentLoop:
 
 @dataclass(frozen=True)
 class _ToolStepOutcome:
-    approval: ToolApprovalEvent | None
-    finish: ToolFinishEvent
+    """单次工具调用的处理结果，打包要交给 UI 的事件，由 run_turn 依次 yield。"""
+
+    approval: ToolApprovalEvent | None  
+    finish: ToolFinishEvent 
