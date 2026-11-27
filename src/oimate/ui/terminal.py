@@ -89,10 +89,16 @@ class TerminalUI:
         """启动终端交互主循环，持续读取用户输入并驱动 AgentLoop 执行"""
         start_ev = loop.ensure_started()
         mode_label = "Resumed session" if resumed else "New session"
+        # 会话记录里没有工具的就是 oimate chat 创建的纯对话会话
+        if start_ev.tool_names:
+            session_mode = f"agent ({', '.join(start_ev.tool_names)})"
+        else:
+            session_mode = "chat (no tools)"
         self.console.print(
             Panel(
                 f"[bold]OIMate[/bold]  ({mode_label})\n"
                 f"Session:   [cyan]{start_ev.session_id}[/cyan]\n"
+                f"Mode:      {session_mode}\n"
                 f"Model:     [green]{loop.provider.model}[/green]\n"
                 f"Workspace: {loop.workspace}\n"
                 f"Prefix:    [dim]{start_ev.prefix_hash}[/dim]\n"

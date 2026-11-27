@@ -108,11 +108,11 @@ This file provides guidance to coding agents when working with code in this repo
   - `core/loop.py`：`AgentLoop` 主循环、事件流 `HarnessEvent`、`tool_call` 与 `tool_result` 严格成对（含拒绝/错误/取消补写）
 - **L3 `src/oimate/ui/`, `cli.py`**：交互与入口层
   - `ui/terminal.py`：`rich` + `prompt_toolkit` 流式终端、HITL 审批（`y/a/n`）、`/help` `/usage` `/exit`
-  - `cli.py`：`oimate` / `oimate chat` / `oimate resume [session_id]`
+  - `cli.py`：`oimate`（agent，带全部内置工具）/ `oimate chat`（纯对话，不带工具，使用 `CHAT_SYSTEM_PROMPT`）/ `oimate resume [session_id]`（按 `session_start.tool_names` 恢复会话原来的模式）
 - **配置 `src/oimate/config.py`**：读取 `~/.oimate/config.toml`（`tomllib`）+ 环境变量（`OIMATE_HOME`、`OIMATE_BASE_URL`、`OIMATE_MODEL`、`OIMATE_API_KEY_ENV`）+ CLI 参数；API Key 仅从环境变量读取。
 
 ## 开发与验证命令
 
 - 运行测试：`uv run pytest -v`
 - 代码检查：`uv run ruff check .`
-- 启动对话：`uv run oimate`（或 `uv run oimate resume [session_id]`）
+- 启动对话：`uv run oimate`（agent）、`uv run oimate chat`（纯对话）或 `uv run oimate resume [session_id]`

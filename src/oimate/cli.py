@@ -10,6 +10,7 @@ from pathlib import Path
 from rich.console import Console
 
 from oimate.config import Config, load_config
+from oimate.core.context import CHAT_SYSTEM_PROMPT, DEFAULT_SYSTEM_PROMPT
 from oimate.core.loop import AgentLoop
 from oimate.policy.gatekeeper import Gatekeeper
 from oimate.providers.openai_compat import OpenAICompatAdapter
@@ -24,6 +25,17 @@ from oimate.ui.terminal import TerminalUI
 def build_default_registry() -> ToolRegistry:
     """注册 M1 版本的内置基础工具，ToolRegistry 会自动按名称排序"""
     return ToolRegistry([ReadFileTool(), ShellTool()])
+
+
+def build_session_setup(tool_names: list[str]) -> tuple[ToolRegistry, str]:
+    """按会话的工具名列表组装工具集与系统提示词；列表为空表示 oimate chat 的纯对话会话"""
+    available = {tool.name: tool for tool in build_default_registry().all_sorted()}
+    missing = [name for name in tool_names if name not in available]
+    if missing:
+        raise ValueError(f"Session uses tools that are no longer available: {', '.join(missing)}")
+    registry = ToolRegistry([available[name] for name in tool_names])
+    system_prompt = DEFAULT_SYSTEM_PROMPT if tool_names else CHAT_SYSTEM_PROMPT
+    return registry, system_prompt
 
 
 def _add_common_flags(parser: argparse.ArgumentParser) -> None:
@@ -46,16 +58,22 @@ def build_parser() -> argparse.ArgumentParser:
     """构建 oimate 命令行参数解析器，支持 chat 与 resume 子命令"""
     parser = argparse.ArgumentParser(
         prog="oimate",
-        description="OIMate — local-first Personal Agent.",
+        description=(
+            "OIMate — local-first Personal Agent. "
+            "Run without a subcommand to start an agent session with tools."
+        ),
     )
     _add_common_flags(parser)
 
     sub = parser.add_subparsers(dest="command")
 
-    chat_p = sub.add_parser("chat", help="Start a new interactive chat session.")
+    chat_p = sub.add_parser("chat", help="Start a conversation-only session (no tools).")
     _add_common_flags(chat_p)
 
-    resume_p = sub.add_parser("resume", help="Resume an existing session (defaults to latest).")
+    resume_p = sub.add_parser(
+        "resume",
+        help="Resume an existing session in its original mode (defaults to latest).",
+    )
     resume_p.add_argument("session_id", nargs="?", help="Session ID to resume.")
     _add_common_flags(resume_p)
 
@@ -67,6 +85,7 @@ def _build_loop(
     store: SessionStore,
     workspace: Path,
     ui: TerminalUI,
+    tool_names: list[str],
 ) -> AgentLoop:
     """创建模型适配器、工具注册表与 Gatekeeper，组装成 AgentLoop；找不到 API Key 时报错"""
     api_key = config.resolve_api_key()
@@ -76,7 +95,7 @@ def _build_loop(
         base_url=config.base_url,
         temperature=config.temperature,
     )
-    registry = build_default_registry()
+    registry, system_prompt = build_session_setup(tool_names)
     gatekeeper = Gatekeeper(config.policy, approval_callback=ui.approve)
     return AgentLoop(
         provider=provider,
@@ -85,6 +104,7 @@ def _build_loop(
         gatekeeper=gatekeeper,
         workspace=workspace,
         config=config,
+        system_prompt=system_prompt,
     )
 
 
@@ -98,8 +118,7 @@ async def _run_async(args: argparse.Namespace) -> int:
         api_key_env_override=args.api_key_env,
     )
 
-    command = args.command or "chat"
-    if command == "resume":
+    if args.command == "resume":
         session_id: str | None = args.session_id
         if not session_id:
             recent = list_sessions(config.sessions_dir)
@@ -115,15 +134,18 @@ async def _run_async(args: argparse.Namespace) -> int:
             if args.workspace is not None
             else Path(start_ev.workspace)
         )
-        loop = _build_loop(config, store, workspace, ui)
+        # 按会话创建时记录的工具集恢复，纯对话会话恢复后仍然不带工具
+        loop = _build_loop(config, store, workspace, ui, start_ev.tool_names)
         await ui.run(loop, resumed=True)
         return 0
 
     workspace = (
         args.workspace.expanduser().resolve() if args.workspace is not None else Path.cwd()
     )
+    # oimate chat 只对话、不带工具；不带子命令的 oimate 带全套内置工具
+    tool_names = [] if args.command == "chat" else build_default_registry().names()
     store = SessionStore.create(config.sessions_dir)
-    loop = _build_loop(config, store, workspace, ui)
+    loop = _build_loop(config, store, workspace, ui, tool_names)
     await ui.run(loop, resumed=False)
     return 0
 
