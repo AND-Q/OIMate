@@ -39,7 +39,7 @@ def run_cli(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     _RecordingUI.loops = []
 
     async def _run(*argv: str) -> tuple[AgentLoop, SessionStartEvent]:
-        args: argparse.Namespace = cli.build_parser().parse_args(
+        args: argparse.Namespace = cli.parse_args(
             [
                 *argv,
                 "--model",
@@ -86,3 +86,29 @@ async def test_resume_keeps_the_original_session_mode(run_cli) -> None:
 def test_build_session_setup_rejects_unknown_tool() -> None:
     with pytest.raises(ValueError, match="no_such_tool"):
         cli.build_session_setup(["read_file", "no_such_tool"])
+
+
+@pytest.mark.parametrize(
+    ("argv", "expected_command"),
+    [
+        (["--model", "x"], None),
+        (["chat", "--model", "x"], "chat"),
+        (["resume", "sid", "--model", "x"], "resume"),
+    ],
+)
+def test_common_flags_after_subcommand_or_without_one(
+    argv: list[str], expected_command: str | None
+) -> None:
+    args = cli.parse_args(argv)
+    assert args.command == expected_command
+    assert args.model == "x"
+
+
+@pytest.mark.parametrize("argv", [["--model", "x", "chat"], ["--workspace", "/tmp", "resume"]])
+def test_common_flags_before_subcommand_are_rejected(
+    argv: list[str], capsys: pytest.CaptureFixture[str]
+) -> None:
+    with pytest.raises(SystemExit) as exc_info:
+        cli.parse_args(argv)
+    assert exc_info.value.code == 2
+    assert "options must come after the subcommand" in capsys.readouterr().err

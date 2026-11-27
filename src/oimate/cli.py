@@ -38,16 +38,38 @@ def build_session_setup(tool_names: list[str]) -> tuple[ToolRegistry, str]:
     return registry, system_prompt
 
 
-def _add_common_flags(parser: argparse.ArgumentParser) -> None:
-    """给解析器添加 --model、--base-url、--api-key-env、--workspace 四个通用参数"""
-    parser.add_argument("--model", help="Override model name (e.g. deepseek-chat, gpt-4o-mini).")
-    parser.add_argument("--base-url", help="Override OpenAI-compatible API base URL.")
+# 主命令与子命令都支持的通用参数，对应 argparse 里的属性名
+_COMMON_FLAGS = ("model", "base_url", "api_key_env", "workspace")
+
+
+def _add_common_flags(parser: argparse.ArgumentParser, *, top_level: bool = False) -> None:
+    """给解析器添加 --model、--base-url、--api-key-env、--workspace 四个通用参数
+
+    主命令上的参数存到 top_ 前缀的属性里，用来发现写在子命令前面的情况
+    """
+    prefix = "top_" if top_level else ""
+    parser.add_argument(
+        "--model",
+        dest=f"{prefix}model",
+        metavar="MODEL",
+        help="Override model name (e.g. deepseek-chat, gpt-4o-mini).",
+    )
+    parser.add_argument(
+        "--base-url",
+        dest=f"{prefix}base_url",
+        metavar="BASE_URL",
+        help="Override OpenAI-compatible API base URL.",
+    )
     parser.add_argument(
         "--api-key-env",
+        dest=f"{prefix}api_key_env",
+        metavar="API_KEY_ENV",
         help="Environment variable name holding the API key (default: OPENAI_API_KEY).",
     )
     parser.add_argument(
         "--workspace",
+        dest=f"{prefix}workspace",
+        metavar="WORKSPACE",
         type=Path,
         default=None,
         help="Workspace root directory (default: current working directory).",
@@ -63,7 +85,7 @@ def build_parser() -> argparse.ArgumentParser:
             "Run without a subcommand to start an agent session with tools."
         ),
     )
-    _add_common_flags(parser)
+    _add_common_flags(parser, top_level=True)
 
     sub = parser.add_subparsers(dest="command")
 
@@ -78,6 +100,22 @@ def build_parser() -> argparse.ArgumentParser:
     _add_common_flags(resume_p)
 
     return parser
+
+
+def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
+    """解析命令行参数；带子命令时通用参数必须写在子命令后面，写在前面时报错退出"""
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    top_values = {name: getattr(args, f"top_{name}") for name in _COMMON_FLAGS}
+    if args.command is None:
+        # 不带子命令时，主命令上的参数就是最终取值
+        for name, value in top_values.items():
+            setattr(args, name, value)
+    elif any(value is not None for value in top_values.values()):
+        parser.error(
+            f"options must come after the subcommand, e.g. 'oimate {args.command} --model ...'"
+        )
+    return args
 
 
 def _build_loop(
@@ -152,8 +190,7 @@ async def _run_async(args: argparse.Namespace) -> int:
 
 def main(argv: list[str] | None = None) -> None:
     """CLI 主入口，负责解析参数并启动异步对话循环"""
-    parser = build_parser()
-    args = parser.parse_args(argv)
+    args = parse_args(argv)
     try:
         exit_code = asyncio.run(_run_async(args))
     except (RuntimeError, FileNotFoundError, ValueError) as exc:
