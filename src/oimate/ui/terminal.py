@@ -72,11 +72,15 @@ class TerminalUI:
         self.console.print(Panel(body, title="Approval Required", border_style="yellow"))
 
         while True:
-            raw = (
-                await self._approval_session.prompt_async(
-                    "Allow? [y] once / [a] session / [n] deny > "
-                )
-            ).strip().lower()
+            try:
+                raw = (
+                    await self._approval_session.prompt_async(
+                        "Allow? [y] once / [a] session / [n] deny > "
+                    )
+                ).strip().lower()
+            except (EOFError, KeyboardInterrupt):
+                # 审批时按 Ctrl+C / Ctrl+D 视为中断本轮：转成取消，由 AgentLoop 补写 cancelled 结果
+                raise asyncio.CancelledError from None
             if raw in ("y", "yes", "once"):
                 return "once"
             if raw in ("a", "always", "session"):
