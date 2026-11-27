@@ -122,7 +122,7 @@ OIMate/
 ├── config.example.toml
 ├── src/oimate/
 │   ├── __init__.py
-│   ├── cli.py                       # 入口：chat / resume / sessions / trace / eval
+│   ├── cli.py                       # 入口：oimate（agent，带工具）/ chat（纯对话）/ resume / sessions / trace / eval
 │   ├── config.py                    # ~/.oimate/config.toml + 环境变量
 │   ├── providers/                   # L0
 │   │   ├── base.py                  # ModelAdapter 协议、Message、StreamChunk、TokenUsage
