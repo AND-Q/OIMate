@@ -9,15 +9,15 @@
   - 在 `AgentLoop` 中固定按 `PreToolUse Hooks → Gatekeeper → Execute → PostToolUse Hooks → Spill-on-Write → 写入 ToolResultEvent` 顺序串联；
   - `PreToolUse` 拦截工具调用时同样补写配对的 `ToolResultEvent`，保证工具调用与结果严格成对。
 
-## [ ] 2. 工作区路径边界校验（WorkspaceBoundaryHook）
+## [x] 2. 路径安全边界校验（PathSafetyHook）
 
 - **需求描述**：
-  - 堵住当前 `read_file` 自动放行且可无审批读取工作区外文件（如 `~/.ssh`）的漏洞，并防止后续文件工具通过 `..` 或符号链接越界。
+  - 采用 Hermes 风格的高危黑名单 + 专用目录隔离：允许个人助理读取工作区外的普通资料（如 `~/Downloads`），同时堵住当前 `read_file` 可无审批读取 `~/.ssh`、`.env`、设备文件及写入系统敏感路径的漏洞。
 - **需要做到**：
-  - 作为 `PreToolUse` Hook 对所有工作区文件工具的路径参数执行 `realpath` 解析，拦截落在工作区之外的访问；
-  - 放行当前会话自身的 `~/.oimate/sessions/<session_id>/outputs/` 目录且仅允许只读（`read_file`），确保模型能读取写时落盘的完整输出；
-  - 放行专用工具 `memory_read` / `memory_write` 对 `~/.oimate/memory/`、`save_skill` 对 `~/.oimate/skills/` 的受控访问，与工作区严格隔离；
-  - 集成测试覆盖相对路径穿越、绝对路径越界、符号链接逃逸以及当前会话 `outputs/` 只读放行。
+  - 作为 `PreToolUse` Hook 对所有文件工具的 `path` 做 `expanduser` 与 `realpath` 解析，在 macOS/Windows 下对黑名单比对启用 `casefold()` 防大小写绕过；
+  - 硬拦截设备与 `/proc` 敏感文件、`.env` 密钥文件（放行 `.env.example` 等模板）、家目录凭证目录/文件（`~/.ssh`、`~/.aws`、`~/.gnupg`、`~/.kube` 等），以及通过符号链接指向这些路径的逃逸；
+  - 写工具额外硬拦截系统敏感路径（`/etc`、`/private/etc`、`docker.sock` 等）与 OIMate 内部 `config.toml`、`sessions/` 目录（保留 `read_file` 只读当前会话 `outputs/`），专用工具 `memory_read`/`memory_write` 与 `save_skill` 分别严格限定在 `memory/` 与 `skills/`；
+  - 在 `cli.py` 接入默认 `HookPipeline`，集成测试覆盖普通外部文件放行、敏感路径/大小写/软链接拦截、系统写保护与专用目录隔离。
 
 ## [ ] 3. 工具输出敏感凭证脱敏（SecretRedactionHook）
 
@@ -82,7 +82,7 @@
   - 支持在工作区内创建或覆写文本文件，满足生成简报、笔记与脚本的需求。
 - **需要做到**：
   - 在 `src/oimate/tools/filesystem.py` 实现 `write_file`（风险级别 `write`，默认需审批），写入前自动创建缺失父目录；
-  - 工具本身无状态、不感知会话，路径越界由 `WorkspaceBoundaryHook` 拦截，覆写已存在文件的写前必读由 `ReadBeforeEditHook` 拦截（新建文件免读）；
+  - 工具本身无状态、不感知会话，敏感路径与系统写保护由 `PathSafetyHook` 拦截，覆写已存在文件的写前必读由 `ReadBeforeEditHook` 拦截（新建文件免读）；
   - 单元测试覆盖新建文件、自动建父目录、已读后覆写文件、未读覆写拦截及非法参数报错。
 
 ## [ ] 10. 文件精确编辑工具（edit_file）

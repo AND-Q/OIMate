@@ -13,6 +13,7 @@ from oimate.config import Config, load_config
 from oimate.core.context import CHAT_SYSTEM_PROMPT, DEFAULT_SYSTEM_PROMPT
 from oimate.core.loop import AgentLoop
 from oimate.policy.gatekeeper import Gatekeeper
+from oimate.policy.hooks import build_default_hooks
 from oimate.providers.openai_compat import OpenAICompatAdapter
 from oimate.session.events import SessionStartEvent
 from oimate.session.store import SessionStore, list_sessions
@@ -140,6 +141,7 @@ def _build_loop(
         store=store,
         registry=registry,
         gatekeeper=gatekeeper,
+        hooks=build_default_hooks(),
         workspace=workspace,
         config=config,
         system_prompt=system_prompt,

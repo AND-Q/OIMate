@@ -97,7 +97,7 @@ L1  Capability & Knowledge        L0  Model Provider
 
 5. **确定性安全门控**
    - 所有工具调用都经过 `PreToolUse Hooks → Gatekeeper(allow / ask / deny) → Execute → PostToolUse Hooks`。v0.1 的 Hooks 为内置 Python 管道，暂不支持用户配置。
-   - `WorkspaceBoundaryHook`（PreToolUse）：文件工具用 `realpath` 校验路径不越出工作区（放行当前会话 `outputs/` 目录只读）；个人记忆只能通过 `memory_read` / `memory_write` 访问 `~/.oimate/memory/`，Skill 沉淀只能通过 `save_skill` 写入 `~/.oimate/skills/`。
+   - `PathSafetyHook`（PreToolUse）：采用 Hermes 风格黑名单与专用目录隔离，允许个人助理读取工作区外普通资料，同时用 `realpath` + macOS `casefold()` 硬拦截设备文件、`.env`、家目录凭证（`~/.ssh` / `~/.aws` 等）与系统/OIMate 内部敏感写路径；个人记忆只能通过 `memory_read` / `memory_write` 访问 `~/.oimate/memory/`，Skill 沉淀只能通过 `save_skill` 写入 `~/.oimate/skills/`。
    - `ReadBeforeEditHook`（PreToolUse）：基于当前会话事件流中已成功的 `read_file` 记录，校验 `edit_file` 编辑或 `write_file` 覆写已存在文件前目标文件已被读取且未过期（新建文件免读）；保持 L1 工具无状态且 `resume` 后同样生效。
    - `SecretRedactionHook`（PostToolUse）：API Key / Token 等凭证在落盘和写入工具结果事件前脱敏。
    - 默认策略：只读工具 allow；写文件、`shell` 与网络工具（`web_search` / `web_fetch`）为 ask（`web_fetch` 防止提示词注入经 URL 参数外泄，且内置仅 `http/https`、拦截私网/回环 IP 防 SSRF 及响应体大小上限）；命中危险命令规则直接 deny。“本会话总是允许”仅在当前进程内存有效，`resume` 后重新确认。v0.1 无 OS 级沙箱，这一点在文档中如实说明。
@@ -145,7 +145,7 @@ OIMate/
 │   │   └── store.py                 # Append-only SQLite、Resume、Spill-on-Write
 │   ├── policy/                      # L2
 │   │   ├── gatekeeper.py            # allow / ask / deny 规则与危险命令识别
-│   │   └── hooks.py                 # Pre/PostToolUse 管道、WorkspaceBoundary、ReadBeforeEdit、SecretRedaction
+│   │   └── hooks.py                 # Pre/PostToolUse 管道、PathSafety、ReadBeforeEdit、SecretRedaction
 │   ├── core/                        # L2
 │   │   ├── context.py               # 事件 → Messages 投影、静态前缀构建与哈希
 │   │   ├── compaction.py            # 自动压缩
@@ -187,7 +187,7 @@ OIMate/
    - 范围：`pyproject.toml`、`config.py`、`providers/`（OpenAI 兼容）、`tests/mock_provider.py`、`session/`（追加 + Resume）、`core/loop.py`（基础循环）、`read_file` + `shell`、Gatekeeper 的 ask 交互、最简流式终端、`oimate` / `oimate resume`。
    - 验证：`pytest` 覆盖 usage 归一化、会话追加 / 恢复、Mock 多轮工具调用；用真实 API 完成一次"读文件 + 执行命令"的对话并成功 resume；`ruff check .` 无报错。
 2. **M2：Harness 核心加固**
-   - 范围：`core/context.py`（纯函数投影 + 前缀快照与哈希）、Spill-on-Write、`core/compaction.py`（安全边界切分）、`policy/hooks.py`（WorkspaceBoundary、ReadBeforeEdit、SecretRedaction）、Doom-Loop、取消与 tool call / result 成对补写。
+   - 范围：`core/context.py`（纯函数投影 + 前缀快照与哈希）、Spill-on-Write、`core/compaction.py`（安全边界切分）、`policy/hooks.py`（PathSafety、ReadBeforeEdit、SecretRedaction）、Doom-Loop、取消与 tool call / result 成对补写。
    - 验证：第 4 节每条不变量各有集成测试，包括前缀字节不变断言、压缩安全切分与新快照投影正确、中断后 resume 的 Messages 合法、路径越界与密钥脱敏。
 3. **M3：能力层与知识层**
    - 范围：其余文件工具、`web_search`、`web_fetch`、`todo_write`、`memory_read` / `memory_write`、`load_skill` / `save_skill` + Skills 索引、`AGENTS.md` 加载、2 个内置 Skill。
