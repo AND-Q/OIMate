@@ -1,4 +1,4 @@
-"""测试 L0 模型适配器的用量统计统一、消息序列化和流式分片组装。"""
+"""测试 L0 模型适配器的用量统计统一、消息序列化和流式分片组装"""
 
 from __future__ import annotations
 
@@ -69,7 +69,7 @@ def test_normalize_openai_usage_clamps_and_handles_missing_cache() -> None:
 
 
 def test_token_usage_disjoint_buckets() -> None:
-    # 模拟 Anthropic 三桶场景（uncached + cache_read + cache_write 互斥，分母为 prompt_tokens）。
+    # 模拟 Anthropic 三桶场景（uncached + cache_read + cache_write 互斥，分母为 prompt_tokens）
     u = TokenUsage(
         uncached_input_tokens=100,
         cache_read_tokens=600,
@@ -98,7 +98,7 @@ def test_serialize_messages_prunes_old_reasoning_and_keeps_in_turn_reasoning() -
     serialized = serialize_messages(msgs)
     assert "reasoning_content" not in serialized[2]
     assert serialized[4]["reasoning_content"] == "current tool thinking"
-    # 工具调用的参数键应按字母序排列，确保每次序列化结果一致。
+    # 工具调用的参数键应按字母序排列，确保每次序列化结果一致
     assert serialized[4]["tool_calls"][0]["function"]["arguments"] == '{"a": 1, "b": 2}'
 
 

@@ -1,4 +1,4 @@
-"""测试配置文件、环境变量与 CLI 参数的覆盖优先级。"""
+"""测试配置文件、环境变量与 CLI 参数的覆盖优先级"""
 
 from __future__ import annotations
 

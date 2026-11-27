@@ -81,6 +81,7 @@ This file provides guidance to coding agents when working with code in this repo
 
 ### 1. 代码注释
 - 代码注释统一使用中文。
+- 注释与文档字符串的句末不加句号（`。` 或 `.`），句中的逗号、分号、句号照常使用。
 
 ### 2. 参考源码目录（`Reference/`）
 - **除非有明确需求，否则禁止擅自读取 `Reference/` 目录下的任何文件。**

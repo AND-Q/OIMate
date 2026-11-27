@@ -1,4 +1,4 @@
-"""SQLite 格式的会话持久化存储，支持只追加写入与按 session_id 恢复。"""
+"""SQLite 格式的会话持久化存储，支持只追加写入与按 session_id 恢复"""
 
 from __future__ import annotations
 
@@ -21,9 +21,9 @@ _DB_FILENAME = "sessions.db"
 # 表结构版本，记录在 PRAGMA user_version 中；修改表结构时递增
 _SCHEMA_VERSION = 1
 
-# 每条事件一行，payload 保存完整事件 JSON；sequence、type 与 created_at 冗余存放，便于用 SQL 查看。
+# 每条事件一行，payload 保存完整事件 JSON；sequence、type 与 created_at 冗余存放，便于用 SQL 查看
 # id 为全库递增且不复用的行号，供跨会话游标与全文索引引用；
-# (session_id, sequence) 唯一，保证会话内序号不重复，并让并发写同一会话时后写者直接失败。
+# (session_id, sequence) 唯一，保证会话内序号不重复，并让并发写同一会话时后写者直接失败
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS events (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -38,14 +38,14 @@ CREATE TABLE IF NOT EXISTS events (
 
 
 def generate_session_id() -> str:
-    """生成带 UTC 时间戳与随机后缀的会话 ID。"""
+    """生成带 UTC 时间戳与随机后缀的会话 ID"""
     stamp = datetime.now(UTC).strftime("%Y%m%d-%H%M%S")
     suffix = secrets.token_hex(3)
     return f"{stamp}-{suffix}"
 
 
 def _connect(db_path: Path) -> sqlite3.Connection:
-    """打开数据库连接，首次使用时自动建表；文件损坏或版本不符时转为 ValueError 交给 CLI 提示。"""
+    """打开数据库连接，首次使用时自动建表；文件损坏或版本不符时转为 ValueError 交给 CLI 提示"""
     db_path.parent.mkdir(parents=True, exist_ok=True)
     conn = sqlite3.connect(db_path)
     try:
@@ -72,7 +72,7 @@ def _connect(db_path: Path) -> sqlite3.Connection:
 
 @dataclass(frozen=True)
 class SessionSummary:
-    """用于列举历史会话的摘要信息。"""
+    """用于列举历史会话的摘要信息"""
 
     session_id: str
     created_at: str
@@ -82,7 +82,7 @@ class SessionSummary:
 
 
 class SessionStore:
-    """管理单个会话在 SQLite 数据库中的事件记录。"""
+    """管理单个会话在 SQLite 数据库中的事件记录"""
 
     def __init__(
         self,
@@ -100,14 +100,14 @@ class SessionStore:
 
     @classmethod
     def create(cls, sessions_dir: Path, session_id: str | None = None) -> SessionStore:
-        """创建新的会话存储实例，必要时自动生成 session_id。"""
+        """创建新的会话存储实例，必要时自动生成 session_id"""
         sessions_dir.mkdir(parents=True, exist_ok=True)
         sid = session_id or generate_session_id()
         return cls(sessions_dir=sessions_dir, session_id=sid)
 
     @classmethod
     def open(cls, sessions_dir: Path, session_id: str) -> SessionStore:
-        """从数据库读取并校验已有会话事件，用于恢复历史会话。"""
+        """从数据库读取并校验已有会话事件，用于恢复历史会话"""
         db_path = sessions_dir / _DB_FILENAME
         rows: list[tuple[int, str]] = []
         # 查询数据库
@@ -142,7 +142,7 @@ class SessionStore:
         return self._next_sequence
 
     def append(self, event: SessionEvent) -> SessionEvent:
-        """立刻把一条新事件作为新行提交到数据库，绝不修改历史行。"""
+        """立刻把一条新事件作为新行提交到数据库，绝不修改历史行"""
         if event.sequence != self._next_sequence:
             raise ValueError(
                 f"Expected next sequence {self._next_sequence}, "
@@ -166,7 +166,7 @@ class SessionStore:
 
 
 def list_sessions(sessions_dir: Path) -> list[SessionSummary]:
-    """列出已有会话，按最近活跃（最新写入事件）倒序排列，最近活跃的排在最前。"""
+    """列出已有会话，按最近活跃（最新写入事件）倒序排列，最近活跃的排在最前"""
     db_path = sessions_dir / _DB_FILENAME
     if not db_path.is_file():
         return []

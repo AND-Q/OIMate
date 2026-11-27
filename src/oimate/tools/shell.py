@@ -1,4 +1,4 @@
-"""L1 异步 Shell 命令执行工具。"""
+"""L1 异步 Shell 命令执行工具"""
 
 from __future__ import annotations
 
@@ -14,7 +14,7 @@ MAX_TIMEOUT_S = 300
 
 
 class ShellTool:
-    """在工作区目录内执行 Shell 命令，超时后自动清理整个进程组。"""
+    """在工作区目录内执行 Shell 命令，超时后自动清理整个进程组"""
 
     name: str = "shell"
     description: str = (
@@ -101,7 +101,7 @@ class ShellTool:
 
 
 async def _terminate_process_group(proc: asyncio.subprocess.Process) -> None:
-    """先礼后兵清理整个子进程组：先发 SIGTERM 等待 2 秒，未退出再发 SIGKILL 强杀。"""
+    """先礼后兵清理整个子进程组：先发 SIGTERM 等待 2 秒，未退出再发 SIGKILL 强杀"""
     if proc.returncode is not None:
         return
     # 先对整个进程组发送温和退出信号，忽略进程已提前退出的情况

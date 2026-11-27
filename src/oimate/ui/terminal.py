@@ -1,4 +1,4 @@
-"""L3 流式终端界面，只订阅 AgentLoop 发出的 HarnessEvent 事件来渲染。"""
+"""L3 流式终端界面，只订阅 AgentLoop 发出的 HarnessEvent 事件来渲染"""
 
 from __future__ import annotations
 
@@ -30,6 +30,7 @@ from oimate.session.events import AssistantMessageEvent, UserMessageEvent
 
 
 def _format_usage(usage: TokenUsage) -> str:
+    """把 Token 用量格式化成一行，如 in=2,500 cached=1,200 (48.0%) out=55"""
     hit_pct = usage.cache_hit_rate * 100.0
     write_part = (
         f" cache_write={usage.cache_write_tokens:,}" if usage.cache_write_tokens > 0 else ""
@@ -43,6 +44,7 @@ def _format_usage(usage: TokenUsage) -> str:
 
 
 def _preview_text(text: str, max_lines: int = 4, max_chars: int = 300) -> str:
+    """截短工具输出用于预览：最多 4 行、300 个字符，超出部分用省略提示代替"""
     lines = text.splitlines()
     clipped = "\n".join(lines[:max_lines])
     if len(clipped) > max_chars:
@@ -53,7 +55,7 @@ def _preview_text(text: str, max_lines: int = 4, max_chars: int = 300) -> str:
 
 
 class TerminalUI:
-    """基于 Rich 和 prompt_toolkit 的命令行交互界面。"""
+    """基于 Rich 和 prompt_toolkit 的命令行交互界面"""
 
     def __init__(self, console: Console | None = None) -> None:
         self.console = console or Console()
@@ -61,7 +63,7 @@ class TerminalUI:
         self._approval_session: PromptSession[str] = PromptSession()
 
     async def approve(self, req: ApprovalRequest) -> ApprovalResponse:
-        """供 Gatekeeper 调用的交互式审批弹窗，让用户选择 y 本次、a 本会话或 n 拒绝。"""
+        """供 Gatekeeper 调用的交互式审批弹窗，让用户选择 y 本次、a 本会话或 n 拒绝"""
         args_pretty = json.dumps(req.arguments, ensure_ascii=False, indent=2)
         body = Text()
         body.append(f"Tool: {req.tool_name}\n", style="bold yellow")
@@ -84,7 +86,7 @@ class TerminalUI:
             self.console.print("[dim]Please enter y, a, or n.[/dim]")
 
     async def run(self, loop: AgentLoop, *, resumed: bool = False) -> None:
-        """启动终端交互主循环，持续读取用户输入并驱动 AgentLoop 执行。"""
+        """启动终端交互主循环，持续读取用户输入并驱动 AgentLoop 执行"""
         start_ev = loop.ensure_started()
         mode_label = "Resumed session" if resumed else "New session"
         self.console.print(
@@ -131,6 +133,7 @@ class TerminalUI:
                 self.console.print(f"\n[bold red]Error:[/bold red] {exc}")
 
     def _print_resume_summary(self, loop: AgentLoop) -> None:
+        """恢复会话时打印摘要：已加载的事件数、用户与助手消息条数、累计 Token 用量"""
         events = loop.store.events
         user_turns = sum(1 for e in events if isinstance(e, UserMessageEvent))
         asst_turns = sum(1 for e in events if isinstance(e, AssistantMessageEvent))
@@ -140,6 +143,7 @@ class TerminalUI:
         )
 
     def _handle_slash_command(self, cmd: str, loop: AgentLoop, session_id: str) -> bool:
+        """处理 /help、/usage、/exit（/quit 同 /exit）等命令，返回 True 表示退出主循环"""
         verb = cmd.split()[0].lower()
         if verb in ("/exit", "/quit"):
             self._print_goodbye(session_id)
@@ -159,9 +163,11 @@ class TerminalUI:
         return False
 
     def _print_goodbye(self, session_id: str) -> None:
+        """打印退出提示，告知用户如何恢复会话"""
         self.console.print(f"\n[dim]Bye! Resume anytime with: oimate resume {session_id}[/dim]")
 
     async def _run_single_turn(self, loop: AgentLoop, user_text: str) -> None:
+        """执行单轮对话，订阅 AgentLoop 的事件流并渲染到终端"""
         in_reasoning = False
         printed_text = False
 

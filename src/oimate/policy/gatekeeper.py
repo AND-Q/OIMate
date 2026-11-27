@@ -1,4 +1,4 @@
-"""L2 工具调用权限检查器，决定自动放行、弹窗询问还是直接拒绝。"""
+"""L2 工具调用权限检查器，决定自动放行、弹窗询问还是直接拒绝"""
 
 from __future__ import annotations
 
@@ -15,7 +15,7 @@ ApprovalResponse = Literal["once", "session", "deny"]
 
 @dataclass(frozen=True)
 class ApprovalRequest:
-    """需要人工确认的工具调用请求信息。"""
+    """需要人工确认的工具调用请求信息"""
 
     call_id: str
     tool_name: str
@@ -25,7 +25,7 @@ class ApprovalRequest:
 
 @dataclass(frozen=True)
 class ApprovalDecision:
-    """Gatekeeper 返回的审批结果，包含决定类型、原因与生效范围。"""
+    """Gatekeeper 返回的审批结果，包含决定类型、原因与生效范围"""
 
     decision: Literal["allow", "ask_approved", "ask_denied", "deny"]
     reason: str
@@ -38,7 +38,7 @@ class ApprovalDecision:
 
 ApprovalCallback = Callable[[ApprovalRequest], Awaitable[ApprovalResponse]]
 
-# 内置默认拦截的危险 Shell 命令正则，如删根目录、格式化磁盘、Fork 炸弹等。
+# 内置默认拦截的危险 Shell 命令正则，如删根目录、格式化磁盘、Fork 炸弹等
 DEFAULT_DENY_SHELL_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     (
         "recursive delete of root or home",
@@ -55,7 +55,7 @@ DEFAULT_DENY_SHELL_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
 
 
 class Gatekeeper:
-    """按策略判断工具是否可执行，并在当前进程内存中记录“本会话总是允许”的工具。"""
+    """按策略判断工具是否可执行，并在当前进程内存中记录“本会话总是允许”的工具"""
 
     def __init__(
         self,
@@ -72,8 +72,8 @@ class Gatekeeper:
         ]
 
     def _check_dangerous_shell(self, command: str) -> str | None:
-        # 给它一条 shell 命令，它检查命令是否命中任何一条危险规则。
-        # 命中就返回拒绝原因，没命中就返回 None。
+        # 给它一条 shell 命令，它检查命令是否命中任何一条危险规则
+        # 命中就返回拒绝原因，没命中就返回 None
         for label, pattern in (*DEFAULT_DENY_SHELL_PATTERNS, *self._extra_deny_patterns):
             if pattern.search(command):
                 return f"Blocked dangerous shell command ({label})."
@@ -86,7 +86,7 @@ class Gatekeeper:
         tool: Tool,
         arguments: dict[str, Any],
     ) -> ApprovalDecision:
-        # 1. 显式配在黑名单 deny_tools 里的工具直接拒绝。
+        # 1. 显式配在黑名单 deny_tools 里的工具直接拒绝
         if tool.name in self._policy.deny_tools:
             return ApprovalDecision(
                 decision="deny",
@@ -94,7 +94,7 @@ class Gatekeeper:
                 scope="rule",
             )
 
-        # 2. 危险 Shell 命令硬拦截优先级最高，即使选过“本会话总是允许”也要拦住。
+        # 2. 危险 Shell 命令硬拦截优先级最高，即使选过“本会话总是允许”也要拦住
         if tool.name == "shell":
             cmd = arguments.get("command")
             if isinstance(cmd, str):
@@ -102,7 +102,7 @@ class Gatekeeper:
                 if blocked:
                     return ApprovalDecision(decision="deny", reason=blocked, scope="rule")
 
-        # 3. 命中配置白名单，或属于只读工具，直接自动放行。
+        # 3. 命中配置白名单，或属于只读工具，直接自动放行
         if tool.name in self._policy.allow_tools:
             return ApprovalDecision(
                 decision="allow",
@@ -116,7 +116,7 @@ class Gatekeeper:
                 scope="rule",
             )
 
-        # 4. 命中当前进程的会话级授权；刻意不写磁盘，resume 恢复会话后需要重新确认。
+        # 4. 命中当前进程的会话级授权；刻意不写磁盘，resume 恢复会话后需要重新确认
         if tool.name in self._session_allowed:
             return ApprovalDecision(
                 decision="allow",
@@ -124,7 +124,7 @@ class Gatekeeper:
                 scope="session",
             )
 
-        # 5. 其余情况调用回调弹窗询问用户；未配置回调时默认拒绝，避免误放行。
+        # 5. 其余情况调用回调弹窗询问用户；未配置回调时默认拒绝，避免误放行
         if self._approval_callback is None:
             return ApprovalDecision(
                 decision="ask_denied",

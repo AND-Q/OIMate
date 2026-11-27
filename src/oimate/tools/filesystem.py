@@ -1,4 +1,4 @@
-"""文件系统基础工具，当前提供 read_file。"""
+"""文件系统基础工具，当前提供 read_file"""
 
 from __future__ import annotations
 
@@ -9,7 +9,7 @@ from oimate.tools.base import RiskLevel, ToolContext, ToolResult
 
 
 def resolve_tool_path(raw_path: str, workspace: Path) -> Path:
-    """将相对路径基于 workspace 解析为绝对路径。"""
+    """将相对路径基于 workspace 解析为绝对路径"""
     p = Path(raw_path).expanduser()
     if not p.is_absolute():
         p = workspace / p
@@ -17,7 +17,7 @@ def resolve_tool_path(raw_path: str, workspace: Path) -> Path:
 
 
 class ReadFileTool:
-    """读取 UTF-8 文本文件，支持按 1-based 闭区间指定起止行号。"""
+    """读取 UTF-8 文本文件，支持按 1-based 闭区间指定起止行号"""
 
     name: str = "read_file"
     description: str = (

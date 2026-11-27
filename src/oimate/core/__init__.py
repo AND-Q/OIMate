@@ -1,4 +1,4 @@
-"""L2 核心运行层，负责上下文消息组装与 Agent 主循环。"""
+"""L2 核心运行层，负责上下文消息组装与 Agent 主循环"""
 
 from oimate.core.context import (
     DEFAULT_SYSTEM_PROMPT,

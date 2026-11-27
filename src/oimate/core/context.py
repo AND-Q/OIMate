@@ -1,4 +1,4 @@
-"""L2 上下文组装与静态前缀哈希计算。"""
+"""L2 上下文组装与静态前缀哈希计算"""
 
 from __future__ import annotations
 
@@ -42,7 +42,7 @@ DEFAULT_SYSTEM_PROMPT = (
 
 
 def tool_specs_from_registry(registry: ToolRegistry) -> list[ToolSpec]:
-    """把 L1 工具注册表里的工具按顺序转成传给模型的 ToolSpec 列表。"""
+    """把 L1 工具注册表里的工具按顺序转成传给模型的 ToolSpec 列表"""
     return [
         ToolSpec(
             name=tool.name,
@@ -54,7 +54,7 @@ def tool_specs_from_registry(registry: ToolRegistry) -> list[ToolSpec]:
 
 
 def compute_prefix_hash(system_prompt: str, tools: list[ToolSpec]) -> str:
-    """对固定不变的请求前缀计算短哈希，用来验证系统提示词与工具定义是否稳定。"""
+    """对固定不变的请求前缀计算短哈希，用来验证系统提示词与工具定义是否稳定"""
     payload = {
         "system_prompt": system_prompt,
         "tools": [spec.model_dump() for spec in tools],
@@ -64,13 +64,13 @@ def compute_prefix_hash(system_prompt: str, tools: list[ToolSpec]) -> str:
 
 
 def build_runtime_context(workspace: Path) -> str:
-    """生成本轮的当前时间与工作目录信息，随 UserMessageEvent 一起固化进日志。"""
+    """生成本轮的当前时间与工作目录信息，随 UserMessageEvent 一起固化进日志"""
     now = datetime.now(UTC).isoformat(timespec="seconds").replace("+00:00", "Z")
     return f"<runtime_context>\ntime_utc: {now}\nworkspace: {workspace}\n</runtime_context>"
 
 
 def _format_user_content(event: UserMessageEvent) -> str:
-    """拼出发给模型的用户消息内容：用户原话在前，空一行后附上 runtime_context。"""
+    """拼出发给模型的用户消息内容：用户原话在前，空一行后附上 runtime_context"""
     if event.runtime_context:
         return f"{event.content}\n\n{event.runtime_context}"
     return event.content
@@ -80,7 +80,7 @@ def project_messages(events: list[SessionEvent]) -> list[Message]:
     """根据内存中的会话事件列表，直接拼出要发给模型的 messages。
 
     不读磁盘；若日志里有 CompactionEvent，就从最新一次压缩点开始拼，
-    否则从第一条 SessionStartEvent 开始，保证重放或恢复会话时输入完全一致。
+    否则从第一条 SessionStartEvent 开始，保证重放或恢复会话时输入完全一致
     """
     # 空列表直接返回
     if not events:

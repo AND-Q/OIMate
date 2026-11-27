@@ -1,4 +1,4 @@
-"""L0 模型接入层，定义模型协议与 OpenAI 兼容适配器。"""
+"""L0 模型接入层，定义模型协议与 OpenAI 兼容适配器"""
 
 from oimate.providers.base import (
     Message,

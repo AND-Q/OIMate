@@ -1,4 +1,4 @@
-"""测试只追加写入的 SQLite 会话存储与消息列表拼装。"""
+"""测试只追加写入的 SQLite 会话存储与消息列表拼装"""
 
 from __future__ import annotations
 

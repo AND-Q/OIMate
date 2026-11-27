@@ -1,4 +1,4 @@
-"""OIMate 命令行入口，属于 L3 交互层。"""
+"""OIMate 命令行入口，属于 L3 交互层"""
 
 from __future__ import annotations
 
@@ -22,7 +22,7 @@ from oimate.ui.terminal import TerminalUI
 
 
 def build_default_registry() -> ToolRegistry:
-    """注册 M1 内置的基础工具，ToolRegistry 会自动按名称排序。"""
+    """注册 M1 内置的基础工具，ToolRegistry 会自动按名称排序"""
     return ToolRegistry([ReadFileTool(), ShellTool()])
 
 
@@ -42,7 +42,7 @@ def _add_common_flags(parser: argparse.ArgumentParser) -> None:
 
 
 def build_parser() -> argparse.ArgumentParser:
-    """构建 oimate 命令行参数解析器，支持 chat 与 resume 子命令。"""
+    """构建 oimate 命令行参数解析器，支持 chat 与 resume 子命令"""
     parser = argparse.ArgumentParser(
         prog="oimate",
         description="OIMate — local-first Personal Agent.",
@@ -126,7 +126,7 @@ async def _run_async(args: argparse.Namespace) -> int:
 
 
 def main(argv: list[str] | None = None) -> None:
-    """CLI 主入口，负责解析参数并启动异步对话循环。"""
+    """CLI 主入口，负责解析参数并启动异步对话循环"""
     parser = build_parser()
     args = parser.parse_args(argv)
     try:

@@ -1,4 +1,4 @@
-"""OpenAI 兼容接口适配器，支持 OpenAI、DeepSeek、Qwen 等常见模型服务。"""
+"""OpenAI 兼容接口适配器，支持 OpenAI、DeepSeek、Qwen 等常见模型服务"""
 
 from __future__ import annotations
 
@@ -23,7 +23,7 @@ from oimate.providers.base import (
 
 def _get_attr_or_key(obj: Any, key: str, default: Any = None) -> Any:
     """不管数据在字典里、对象属性里，还是 SDK 的 model_extra 里，
-    都用此函数把里面的字段拿出来，防止直接报错。
+    都用此函数把里面的字段拿出来，防止直接报错
     """
     # 如果是空对象，直接返回默认值
     if obj is None:
@@ -83,7 +83,7 @@ def serialize_messages(messages: list[Message]) -> list[dict[str, Any]]:
 
     仅保留当前用户这一轮（最后一条 `user` 消息之后）assistant 消息里的
     `reasoning_content`，更早轮次的思考过程会裁剪掉，以符合 DeepSeek 等
-    推理模型 API 的要求。
+    推理模型 API 的要求
     """
     # 找到最后一条用户消息的索引，之后的 assistant 消息才会保留 reasoning_content
     last_user_idx = -1
@@ -136,7 +136,7 @@ def serialize_messages(messages: list[Message]) -> list[dict[str, Any]]:
 
 
 def serialize_tools(tools: list[ToolSpec]) -> list[dict[str, Any]]:
-    """把工具定义列表转成 OpenAI Chat Completions 接口的 tools 参数格式。"""
+    """把工具定义列表转成 OpenAI Chat Completions 接口的 tools 参数格式"""
     return [
         {
             "type": "function",
@@ -151,7 +151,7 @@ def serialize_tools(tools: list[ToolSpec]) -> list[dict[str, Any]]:
 
 
 def _parse_tool_arguments(raw: str) -> dict[str, Any]:
-    """把工具调用的参数字符串解析成字典。"""
+    """把工具调用的参数字符串解析成字典"""
     raw_stripped = raw.strip()
     if not raw_stripped:
         return {}
@@ -165,7 +165,7 @@ def _parse_tool_arguments(raw: str) -> dict[str, Any]:
 
 
 class OpenAICompatAdapter:
-    """基于 OpenAI 兼容 Chat Completions 接口的流式调用适配器。"""
+    """基于 OpenAI 兼容 Chat Completions 接口的流式调用适配器"""
 
     def __init__(
         self,

@@ -1,4 +1,4 @@
-"""L2 Agent 核心主循环，不依赖任何终端或 UI 代码。"""
+"""L2 Agent 核心主循环，不依赖任何终端或 UI 代码"""
 
 from __future__ import annotations
 
@@ -126,7 +126,7 @@ HarnessEvent = (
 
 
 class AgentLoop:
-    """Agent 核心执行循环：按“读取上下文 → 调模型/审批执行工具 → 写回会话日志”的顺序单线程推进。"""
+    """Agent 核心执行循环：按“读取上下文 → 调模型/审批执行工具 → 写回会话日志”的顺序单线程推进"""
 
     def __init__(
         self,
@@ -150,7 +150,7 @@ class AgentLoop:
         self._tool_specs = tool_specs_from_registry(registry)
 
     def ensure_started(self) -> SessionStartEvent:
-        """如果是新会话，先写入第一条 session_start 事件记录元信息。"""
+        """如果是新会话，先写入第一条 session_start 事件记录元信息"""
         existing = self.store.events
         # 如果已经有 session_start 事件，直接返回第一条
         if existing:
@@ -174,7 +174,7 @@ class AgentLoop:
         return event
 
     def session_usage(self) -> TokenUsage:
-        """汇总本会话中所有已记录的助手回复所消耗的 Token。"""
+        """汇总本会话中所有已记录的助手回复所消耗的 Token"""
         total = TokenUsage()
         for ev in self.store.events:
             if isinstance(ev, AssistantMessageEvent):
@@ -182,7 +182,7 @@ class AgentLoop:
         return total
 
     async def run_turn(self, user_text: str) -> AsyncIterator[HarnessEvent]:
-        """执行一轮用户对话，直到模型给出最终回复、达到 max_steps 上限或被中断。"""
+        """执行一轮用户对话，直到模型给出最终回复、达到 max_steps 上限或被中断"""
         
         # 确保会话已经启动
         # 如果是新会话，就先写入第一条 SessionStartEvent，序号是 1
@@ -261,7 +261,7 @@ class AgentLoop:
                 )
                 return
 
-            # 保证每个 tool_call 都一定对应一条 tool_result 事件，即使失败或取消也会补写。
+            # 保证每个 tool_call 都一定对应一条 tool_result 事件，即使失败或取消也会补写
             # 记录当前这批工具调用中已经完成的调用 ID
             completed_ids: set[str] = set()
 
@@ -274,7 +274,7 @@ class AgentLoop:
                     )
                     # 真正处理这个调用，它返回之前，一定已经写好了这个调用的 tool_result
                     # 它返回一个 _ToolStepOutcome，里面有两个事件：
-                    # approval（审批结果，可能是 None）和 finish（执行结果）。
+                    # approval（审批结果，可能是 None）和 finish（执行结果）
                     result_ev = await self._execute_single_call(call, tool_ctx)
 
                     completed_ids.add(call.id)
@@ -458,7 +458,7 @@ class AgentLoop:
 
 @dataclass(frozen=True)
 class _ToolStepOutcome:
-    """单次工具调用的处理结果，打包要交给 UI 的事件，由 run_turn 依次 yield。"""
+    """单次工具调用的处理结果，打包要交给 UI 的事件，由 run_turn 依次 yield"""
 
     approval: ToolApprovalEvent | None  
     finish: ToolFinishEvent 
