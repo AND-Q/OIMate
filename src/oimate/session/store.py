@@ -91,12 +91,12 @@ class SessionStore:
         *,
         existing_events: list[SessionEvent] | None = None,
     ) -> None:
-        self.sessions_dir = sessions_dir
-        self.session_id = session_id
-        self.db_path = sessions_dir / _DB_FILENAME
-        self.outputs_dir = sessions_dir / session_id / "outputs"
-        self._events: list[SessionEvent] = list(existing_events or [])
-        self._next_sequence = (self._events[-1].sequence + 1) if self._events else 1
+        self.sessions_dir = sessions_dir  # 会话目录，如 ~/.oimate/sessions
+        self.session_id = session_id        # 会话id
+        self.db_path = sessions_dir / _DB_FILENAME  # 所有会话共用的数据库文件路径
+        self.outputs_dir = sessions_dir / session_id / "outputs"  # 预留目录，目前没有代码使用
+        self._events: list[SessionEvent] = list(existing_events or [])  # 本会话事件的内存副本
+        self._next_sequence = (self._events[-1].sequence + 1) if self._events else 1  # 下一个序号
 
     @classmethod
     def create(cls, sessions_dir: Path, session_id: str | None = None) -> SessionStore:
@@ -110,6 +110,7 @@ class SessionStore:
         """从数据库读取并校验已有会话事件，用于恢复历史会话。"""
         db_path = sessions_dir / _DB_FILENAME
         rows: list[tuple[int, str]] = []
+        # 查询数据库
         if db_path.is_file():
             with closing(_connect(db_path)) as conn:
                 rows = conn.execute(
