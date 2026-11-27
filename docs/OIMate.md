@@ -56,7 +56,7 @@ L2  Harness Runtime    core/, session/, policy/        [零 UI 依赖]
 L1  Capability & Knowledge        L0  Model Provider
     tools/, knowledge/,               providers/
     builtin_skills/                   • OpenAI 兼容适配（流式、tool calls、usage 归一化）
-    • 8 个原语工具 + 3 个元工具        • ModelAdapter 协议与归一化数据类型
+    • 8 个原语工具 + 5 个元工具        • ModelAdapter 协议与归一化数据类型
     • Tool 协议 + 注册表
     • Skills 索引与加载、Memory 读写
 ```
@@ -86,7 +86,7 @@ L1  Capability & Knowledge        L0  Model Provider
    - L0 将 usage 统一归一化为互斥分桶字段：`uncached_input_tokens`、`cache_read_tokens`、`cache_write_tokens`、`output_tokens`，通过 `prompt_tokens` 属性汇总总输入并作为 `cache_hit_rate` 的统一分母，兼容 OpenAI 的 `prompt_tokens_details.cached_tokens`、DeepSeek 的 `prompt_cache_hit_tokens` 及后续 Anthropic 缓存写入计费；同时兼容思考模型的 `reasoning_content`（同轮工具调用按规回传，跨用户轮次可裁剪）。
 
 3. **写时落盘与非破坏式压缩**
-   - 工具输出超过阈值时，在采集当下即落盘到 `sessions/<id>/outputs/<call_id>.txt`，上下文只保留首尾片段与文件路径；之后不再改写历史输出，避免击穿 KV Cache。
+   - 工具输出超过阈值时，在 `PostToolUse` 脱敏之后、写入 `tool_result` 之前即落盘到 `sessions/<id>/outputs/<call_id>.txt`，上下文只保留首尾片段与文件路径；之后不再改写历史输出，避免击穿 KV Cache。
    - 每次模型调用前检查估算输入，接近上下文窗口阈值（默认 80%）时触发自动压缩：切分点必须落在完整对话/工具轮次边界（绝不拆开成对的 `assistant_message` 与 `tool_result`），保留最近完整轮次，由模型对更早历史生成结构化摘要（目标 / 已完成 / 关键文件 / 待办），连同刷新后的静态前缀快照一起追加 `compaction` 事件，原始日志保留不动。
    - Token 估算基于上一轮真实 usage 加新增内容的字符估算，不引入额外分词依赖。
 
@@ -97,9 +97,9 @@ L1  Capability & Knowledge        L0  Model Provider
 
 5. **确定性安全门控**
    - 所有工具调用都经过 `PreToolUse Hooks → Gatekeeper(allow / ask / deny) → Execute → PostToolUse Hooks`。v0.1 的 Hooks 为内置 Python 管道，暂不支持用户配置。
-   - `WorkspaceBoundaryHook`（PreToolUse）：文件工具用 `realpath` 校验路径不越出工作区；个人记忆只能通过 `memory` 工具访问 `~/.oimate/memory/`。
-   - `ReadBeforeEditHook`（PreToolUse）：基于当前会话事件流中已成功的 `read_file` 记录，校验 `edit_file` 目标文件已被读取；保持 L1 工具无状态且 `resume` 后同样生效。
-   - `SecretRedactionHook`（PostToolUse）：API Key / Token 等凭证在写入上下文和日志前脱敏。
+   - `WorkspaceBoundaryHook`（PreToolUse）：文件工具用 `realpath` 校验路径不越出工作区（放行当前会话 `outputs/` 目录只读）；个人记忆只能通过 `memory_read` / `memory_write` 访问 `~/.oimate/memory/`，Skill 沉淀只能通过 `save_skill` 写入 `~/.oimate/skills/`。
+   - `ReadBeforeEditHook`（PreToolUse）：基于当前会话事件流中已成功的 `read_file` 记录，校验 `edit_file` 编辑或 `write_file` 覆写已存在文件前目标文件已被读取且未过期（新建文件免读）；保持 L1 工具无状态且 `resume` 后同样生效。
+   - `SecretRedactionHook`（PostToolUse）：API Key / Token 等凭证在落盘和写入工具结果事件前脱敏。
    - 默认策略：只读工具 allow；写文件、`shell` 与网络工具（`web_search` / `web_fetch`）为 ask（`web_fetch` 防止提示词注入经 URL 参数外泄，且内置仅 `http/https`、拦截私网/回环 IP 防 SSRF 及响应体大小上限）；命中危险命令规则直接 deny。“本会话总是允许”仅在当前进程内存有效，`resume` 后重新确认。v0.1 无 OS 级沙箱，这一点在文档中如实说明。
    - `edit_file` 采用精确字符串替换，要求匹配唯一（写前必读由 `ReadBeforeEditHook` 强制执行）。
 
@@ -131,8 +131,8 @@ OIMate/
 │   │   ├── base.py                  # Tool 协议、ToolResult、按名称排序的注册表
 │   │   ├── filesystem.py            # read_file, write_file, edit_file, glob, grep
 │   │   ├── shell.py                 # 异步 shell（超时、输出上限）
-│   │   ├── web.py                   # web_search（搜索 API，Key 走环境变量）、web_fetch（仅 http/https、防 SSRF、大小上限、HTML → 文本）
-│   │   └── meta.py                  # todo_write（纯回显）、load_skill、memory
+│   │   ├── web.py                   # web_search（默认对接 DeepSeek 独立端点 /v1/tools/search，Key 走环境变量）、web_fetch（仅 http/https、防 SSRF、大小上限、HTML → 文本）
+│   │   └── meta.py                  # todo_write（纯回显）、load_skill、save_skill、memory_read、memory_write
 │   ├── knowledge/                   # L1
 │   │   ├── rules.py                 # 全局 / 工作区 AGENTS.md 加载
 │   │   ├── skills.py                # SKILL.md 扫描：索引注入前缀，按需加载全文
@@ -169,7 +169,7 @@ OIMate/
 
 ## 6. 版本边界与演进路线
 
-- **v0.1（当前目标，最小完整成品）**：OpenAI 兼容 CLI Personal Agent。包含：分层架构、事件溯源与 Resume、Prefix Cache 纪律与实时指标、写时落盘与自动压缩、分级权限与内置 Hooks、11 个工具（8 原语 + `todo_write` / `load_skill` / `memory`）、`AGENTS.md` 规则、渐进式 Skills（2 个内置）、文件化 Memory、`trace` 与 `eval`。
+- **v0.1（当前目标，最小完整成品）**：OpenAI 兼容 CLI Personal Agent。包含：分层架构、事件溯源与 Resume、Prefix Cache 纪律与实时指标、写时落盘与自动压缩、分级权限与内置 Hooks、13 个工具（8 原语 + `todo_write` / `load_skill` / `save_skill` / `memory_read` / `memory_write`）、`AGENTS.md` 规则、渐进式 Skills（2 个内置）、文件化 Memory、`trace` 与 `eval`。
 - **v0.1.x（面试高频亮点，紧随其后）**：
   1. Stdio MCP Client（基于官方 `mcp` SDK，MCP 工具同样经过 Gatekeeper）
   2. Subagent（只读工具集、独立上下文、只回传精炼摘要）
@@ -190,7 +190,7 @@ OIMate/
    - 范围：`core/context.py`（纯函数投影 + 前缀快照与哈希）、Spill-on-Write、`core/compaction.py`（安全边界切分）、`policy/hooks.py`（WorkspaceBoundary、ReadBeforeEdit、SecretRedaction）、Doom-Loop、取消与 tool call / result 成对补写。
    - 验证：第 4 节每条不变量各有集成测试，包括前缀字节不变断言、压缩安全切分与新快照投影正确、中断后 resume 的 Messages 合法、路径越界与密钥脱敏。
 3. **M3：能力层与知识层**
-   - 范围：其余文件工具、`web_search`、`web_fetch`、`todo_write`、`memory`、`load_skill` + Skills 索引、`AGENTS.md` 加载、2 个内置 Skill。
+   - 范围：其余文件工具、`web_search`、`web_fetch`、`todo_write`、`memory_read` / `memory_write`、`load_skill` / `save_skill` + Skills 索引、`AGENTS.md` 加载、2 个内置 Skill。
    - 验证：`edit_file` 唯一匹配与写前必读、路径穿越、shell 超时、`web_search` / `web_fetch` 边界与 SSRF 防护、前缀中只含 Skills 索引而不含全文、Memory 与工作区隔离。
 4. **M4：可观测、评测与发布**
    - 范围：`ops/trace.py`、`ops/eval_runner.py` + 5 个评测任务、`oimate sessions`、`config.example.toml`、README（架构图、演示 GIF、评测与 Cache 指标）。
