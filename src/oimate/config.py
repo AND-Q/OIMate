@@ -104,6 +104,9 @@ def load_config(
             "temperature",
             "policy",
         ):
+            # [model] 分组和扁平的 model 键同名，分组已在上面处理过，这里跳过，避免整张表写进 model
+            if k == "model" and isinstance(raw_toml.get(k), dict):
+                continue
             if k in raw_toml:
                 data[k] = raw_toml[k]
         if isinstance(raw_toml.get("base_url_env"), str):

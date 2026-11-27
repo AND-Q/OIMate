@@ -80,3 +80,24 @@ api_key_env = "MY_API_KEY"
     monkeypatch.delenv("MY_MODEL")
     with pytest.raises(RuntimeError, match="MY_MODEL"):
         load_config(oimate_home=tmp_path)
+
+
+def test_load_config_model_table_without_overrides(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # 只写 [model] 分组、不用环境变量或 CLI 覆盖时，分组里的 model 也要生效
+    (tmp_path / "config.toml").write_text(
+        """
+[model]
+model = "qwen-plus"
+base_url = "https://example.invalid/v1"
+""".strip()
+        + "\n",
+        encoding="utf-8",
+    )
+    for name in ("OIMATE_MODEL", "OIMATE_BASE_URL", "OIMATE_API_KEY_ENV"):
+        monkeypatch.delenv(name, raising=False)
+
+    cfg = load_config(oimate_home=tmp_path)
+    assert cfg.model == "qwen-plus"
+    assert cfg.base_url == "https://example.invalid/v1"
