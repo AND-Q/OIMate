@@ -50,7 +50,7 @@ L2  Harness Runtime    core/, session/, policy/        [零 UI 依赖]
     • Agent Loop：工具调用循环、max_steps、Doom-Loop 熔断、优雅取消
     • Context Engine：事件 → Messages 确定性投影、静态前缀冻结、自动压缩
     • Session Store：Append-only SQLite、Resume、Spill-on-Write
-    • Policy：PreToolUse Hooks → Gatekeeper(allow/ask/deny) → Execute → PostToolUse Hooks
+    • Policy：写前必读检查 → Gatekeeper(allow/ask/deny) → Execute → 脱敏
         │                         │
         ▼                         ▼
 L1  Capability & Knowledge        L0  Model Provider
@@ -96,12 +96,12 @@ L1  Capability & Knowledge        L0  Model Provider
    - 保证任意时刻中断后 `resume`，投影出的 Messages 都能被 API 正常接受。
 
 5. **确定性安全门控**
-   - 所有工具调用都经过 `PreToolUse Hooks → Gatekeeper(allow / ask / deny) → Execute → PostToolUse Hooks`。v0.1 的 Hooks 为内置 Python 管道，暂不支持用户配置。
-   - `PathSafetyHook`（PreToolUse）：采用 Hermes 风格黑名单与专用目录隔离，允许个人助理读取工作区外普通资料，同时用 `realpath` + macOS `casefold()` 硬拦截设备文件、`.env`、家目录凭证（`~/.ssh` / `~/.aws` 等）与系统/OIMate 内部敏感写路径；个人记忆只能通过 `memory_read` / `memory_write` 访问 `~/.oimate/memory/`，Skill 沉淀只能通过 `save_skill` 写入 `~/.oimate/skills/`。
-   - `ReadBeforeEditHook`（PreToolUse）：基于当前会话事件流中已成功的 `read_file` 记录，校验 `edit_file` 编辑或 `write_file` 覆写已存在文件前目标文件已被读取且未过期（新建文件免读）；保持 L1 工具无状态且 `resume` 后同样生效。
-   - `SecretRedactionHook`（PostToolUse）：API Key / Token 等凭证在落盘和写入工具结果事件前脱敏。
+   - 所有工具调用都按 `写前必读检查 → Gatekeeper(allow / ask / deny) → Execute（文件工具内含路径安全检查）→ 脱敏 → Spill-on-Write → 写入 tool_result` 的固定顺序执行。v0.1 不建立通用 Hook 管道，内置检查都是普通函数，在固定位置直接调用；检查未通过时同样写入配对的错误 `tool_result`。
+   - 路径安全检查（`tools/path_safety.py`，由文件工具在访问磁盘前调用）：采用 Hermes 风格黑名单与专用目录隔离，允许个人助理读取工作区外普通资料，同时用 `realpath` + macOS `casefold()` 硬拦截设备文件、`.env`、家目录凭证（`~/.ssh` / `~/.aws` 等）与系统/OIMate 内部敏感写路径；个人记忆只能通过 `memory_read` / `memory_write` 访问 `~/.oimate/memory/`，Skill 沉淀只能通过 `save_skill` 写入 `~/.oimate/skills/`。
+   - 写前必读检查（`policy/read_tracking.py`，由 `AgentLoop` 在 Gatekeeper 之前调用）：基于当前会话事件流中已成功的 `read_file` 记录，校验 `edit_file` 编辑或 `write_file` 覆写已存在文件前目标文件已被读取且未过期（新建文件免读）；`write_file` 整体覆写还要求完整且未脱敏的读取；保持 L1 工具无状态且 `resume` 后同样生效。
+   - 脱敏（`policy/redaction.py`，由 `AgentLoop` 在工具执行后调用）：API Key / Token 等凭证在落盘和写入工具结果事件前替换为不可复用的占位符，并在 `ToolResultEvent` 记录 `redacted`。
    - 默认策略：只读工具 allow；写文件、`shell` 与网络工具（`web_search` / `web_fetch`）为 ask（`web_fetch` 防止提示词注入经 URL 参数外泄，且内置仅 `http/https`、拦截私网/回环 IP 防 SSRF 及响应体大小上限）；命中危险命令规则直接 deny。“本会话总是允许”仅在当前进程内存有效，`resume` 后重新确认。v0.1 无 OS 级沙箱，这一点在文档中如实说明。
-   - `edit_file` 采用精确字符串替换，要求匹配唯一（写前必读由 `ReadBeforeEditHook` 强制执行）。
+   - `edit_file` 采用精确字符串替换，要求匹配唯一（写前必读由写前必读检查强制执行）。
 
 6. **循环护栏与优雅取消**
    - 单轮强制 `max_steps` 上限。
@@ -132,7 +132,8 @@ OIMate/
 │   │   ├── filesystem.py            # read_file, write_file, edit_file, glob, grep
 │   │   ├── shell.py                 # 异步 shell（超时、输出上限）
 │   │   ├── web.py                   # web_search（默认对接 DeepSeek 独立端点 /v1/tools/search，Key 走环境变量）、web_fetch（仅 http/https、防 SSRF、大小上限、HTML → 文本）
-│   │   └── meta.py                  # todo_write（纯回显）、load_skill、save_skill、memory_read、memory_write
+│   │   ├── meta.py                  # todo_write（纯回显）、load_skill、save_skill、memory_read、memory_write
+│   │   └── path_safety.py           # 文件工具共享的路径安全检查（黑名单、专用目录隔离）
 │   ├── knowledge/                   # L1
 │   │   ├── rules.py                 # 全局 / 工作区 AGENTS.md 加载
 │   │   ├── skills.py                # SKILL.md 扫描：索引注入前缀，按需加载全文
@@ -145,7 +146,8 @@ OIMate/
 │   │   └── store.py                 # Append-only SQLite、Resume、Spill-on-Write
 │   ├── policy/                      # L2
 │   │   ├── gatekeeper.py            # allow / ask / deny 规则与危险命令识别
-│   │   └── hooks.py                 # Pre/PostToolUse 管道、PathSafety、ReadBeforeEdit、SecretRedaction
+│   │   ├── read_tracking.py         # 写前必读与防陈旧检查（基于会话事件流）
+│   │   └── redaction.py             # 工具结果凭证脱敏
 │   ├── core/                        # L2
 │   │   ├── context.py               # 事件 → Messages 投影、静态前缀构建与哈希
 │   │   ├── compaction.py            # 自动压缩
@@ -169,12 +171,12 @@ OIMate/
 
 ## 6. 版本边界与演进路线
 
-- **v0.1（当前目标，最小完整成品）**：OpenAI 兼容 CLI Personal Agent。包含：分层架构、事件溯源与 Resume、Prefix Cache 纪律与实时指标、写时落盘与自动压缩、分级权限与内置 Hooks、13 个工具（8 原语 + `todo_write` / `load_skill` / `save_skill` / `memory_read` / `memory_write`）、`AGENTS.md` 规则、渐进式 Skills（2 个内置）、文件化 Memory、`trace` 与 `eval`。
+- **v0.1（当前目标，最小完整成品）**：OpenAI 兼容 CLI Personal Agent。包含：分层架构、事件溯源与 Resume、Prefix Cache 纪律与实时指标、写时落盘与自动压缩、分级权限与内置安全检查、13 个工具（8 原语 + `todo_write` / `load_skill` / `save_skill` / `memory_read` / `memory_write`）、`AGENTS.md` 规则、渐进式 Skills（2 个内置）、文件化 Memory、`trace` 与 `eval`。
 - **v0.1.x（面试高频亮点，紧随其后）**：
   1. Stdio MCP Client（基于官方 `mcp` SDK，MCP 工具同样经过 Gatekeeper）
   2. Subagent（只读工具集、独立上下文、只回传精炼摘要）
   3. Anthropic 原生适配（显式 `cache_control` 断点）
-- **v0.2（实用增强）**：OS 级命令沙箱（macOS `sandbox-exec` / Docker）、本地 Web UI（消费同一事件流）、用户可配置的命令型 Hooks。
+- **v0.2（实用增强）**：OS 级命令沙箱（macOS `sandbox-exec` / Docker）、本地 Web UI（消费同一事件流）、用户可配置的命令型 Hooks（届时引入 `policy/hooks.py` 管道，脚本协议沿用 Claude Code 格式）。
 - **v0.3（长期个人产品）**：主动式定时 / 事件触发、轻量 IM 通道、可选的混合检索记忆。
 
 ---
@@ -187,7 +189,7 @@ OIMate/
    - 范围：`pyproject.toml`、`config.py`、`providers/`（OpenAI 兼容）、`tests/mock_provider.py`、`session/`（追加 + Resume）、`core/loop.py`（基础循环）、`read_file` + `shell`、Gatekeeper 的 ask 交互、最简流式终端、`oimate` / `oimate resume`。
    - 验证：`pytest` 覆盖 usage 归一化、会话追加 / 恢复、Mock 多轮工具调用；用真实 API 完成一次"读文件 + 执行命令"的对话并成功 resume；`ruff check .` 无报错。
 2. **M2：Harness 核心加固**
-   - 范围：`core/context.py`（纯函数投影 + 前缀快照与哈希）、Spill-on-Write、`core/compaction.py`（安全边界切分）、`policy/hooks.py`（PathSafety、ReadBeforeEdit、SecretRedaction）、Doom-Loop、取消与 tool call / result 成对补写。
+   - 范围：`core/context.py`（纯函数投影 + 前缀快照与哈希）、Spill-on-Write、`core/compaction.py`（安全边界切分）、`tools/path_safety.py`（路径安全）、`policy/read_tracking.py`（写前必读）、`policy/redaction.py`（脱敏）、Doom-Loop、取消与 tool call / result 成对补写。
    - 验证：第 4 节每条不变量各有集成测试，包括前缀字节不变断言、压缩安全切分与新快照投影正确、中断后 resume 的 Messages 合法、路径越界与密钥脱敏。
 3. **M3：能力层与知识层**
    - 范围：其余文件工具、`web_search`、`web_fetch`、`todo_write`、`memory_read` / `memory_write`、`load_skill` / `save_skill` + Skills 索引、`AGENTS.md` 加载、2 个内置 Skill。
