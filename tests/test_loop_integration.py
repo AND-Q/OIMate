@@ -14,8 +14,8 @@ from oimate.core.loop import AgentLoop, TurnDoneEvent
 from oimate.policy.gatekeeper import ApprovalRequest, ApprovalResponse, Gatekeeper
 from oimate.providers.base import TokenUsage, ToolCall
 from oimate.session.events import AssistantMessageEvent, SessionStartEvent, ToolResultEvent
-from oimate.session.store import SessionStore
-from oimate.tools.base import ToolRegistry
+from oimate.session.store import SPILL_WRAP_WIDTH, SessionStore
+from oimate.tools.base import ToolContext, ToolRegistry
 from oimate.tools.filesystem import ReadFileTool
 from oimate.tools.shell import ShellTool
 from tests.mock_provider import MockModelAdapter, MockTurn
@@ -209,6 +209,90 @@ async def test_agent_loop_cancellation_backfills_all_pending_tool_results(tmp_pa
     projected = project_messages(reopened.events)
     tool_msgs = [m for m in projected if m.role == "tool"]
     assert [m.tool_call_id for m in tool_msgs] == ["c1", "c2"]
+
+
+async def test_agent_loop_spills_long_shell_output_and_skips_read_file(tmp_path: Path) -> None:
+    workspace = tmp_path / "ws"
+    workspace.mkdir()
+    big_doc = workspace / "doc.txt"
+    big_doc.write_text(
+        "\n".join(f"row-{i:03d}-" + ("b" * 30) for i in range(1, 41)),
+        encoding="utf-8",
+    )
+
+    cfg = Config(
+        oimate_home=tmp_path / ".oimate",
+        max_steps=10,
+        shell_timeout_s=10,
+        max_tool_output_chars=500,
+    )
+    store = SessionStore.create(cfg.sessions_dir, session_id="spill-loop-test")
+    registry = ToolRegistry([ReadFileTool(), ShellTool()])
+
+    async def allow_once(_req: ApprovalRequest) -> ApprovalResponse:
+        return "once"
+
+    long_cmd = (
+        "python3 -c \"print('HEAD_MARK'); print('M' * 2500); print('TAIL_MARK')\""
+    )
+    provider = MockModelAdapter(
+        [
+            MockTurn(
+                tool_calls=[
+                    ToolCall(id="c_short", name="shell", arguments={"command": "echo short_ok"}),
+                    ToolCall(id="c_long", name="shell", arguments={"command": long_cmd}),
+                    ToolCall(id="c_read", name="read_file", arguments={"path": "doc.txt"}),
+                ]
+            ),
+            MockTurn(content="Done inspecting outputs."),
+        ]
+    )
+
+    loop = AgentLoop(
+        provider=provider,
+        store=store,
+        registry=registry,
+        gatekeeper=Gatekeeper(cfg.policy, approval_callback=allow_once),
+        workspace=workspace,
+        config=cfg,
+    )
+    _ = [ev async for ev in loop.run_turn("Run commands and read doc")]
+
+    results = {e.call_id: e for e in store.events if isinstance(e, ToolResultEvent)}
+
+    # 1) 未超阈值的 shell 输出不落盘
+    assert results["c_short"].artifact_path is None
+    assert "short_ok" in results["c_short"].content
+
+    # 2) 超阈值的 shell 输出落盘，上下文保留首尾片段与文件路径
+    long_ev = results["c_long"]
+    assert long_ev.artifact_path is not None
+    artifact = Path(long_ev.artifact_path)
+    assert artifact.is_file()
+    assert len(long_ev.content) <= cfg.max_tool_output_chars
+    assert "HEAD_MARK" in long_ev.content
+    assert "TAIL_MARK" in long_ev.content
+    assert str(artifact) in long_ev.content
+
+    # 落盘文件中超长单行已折行，可用 read_file 完整分页读出且不触发单行截断
+    spilled_lines = artifact.read_text(encoding="utf-8").splitlines()
+    assert all(len(line) <= SPILL_WRAP_WIDTH for line in spilled_lines)
+    read_back = await ReadFileTool().execute(
+        {"path": str(artifact)},
+        ctx=ToolContext(workspace=workspace, max_output_chars=12_000),
+    )
+    assert not read_back.is_error
+    assert "[line truncated:" not in read_back.content
+    assert "HEAD_MARK" in read_back.content and "TAIL_MARK" in read_back.content
+
+    # 3) read_file 超长时自行分页，不触发落盘
+    read_ev = results["c_read"]
+    assert read_ev.artifact_path is None
+    assert "Continue with read_file" in read_ev.content
+
+    # 4) resume 后投影出的消息与原会话逐字节一致
+    reopened = SessionStore.open(cfg.sessions_dir, store.session_id)
+    assert project_messages(reopened.events) == project_messages(store.events)
 
 
 def test_layer_dependency_boundaries() -> None:

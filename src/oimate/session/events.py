@@ -88,7 +88,7 @@ class ToolResultEvent(_BaseEvent):
     # 执行状态：ok、error、denied（被拒绝）、timeout（超时）、cancelled（被取消）
     status: ToolStatus = "ok"
     duration_ms: int = 0
-    # 预留字段，当前没有代码写入，始终为 None
+    # 超长工具输出落盘后的文件路径，未触发落盘时为 None
     artifact_path: str | None = None
 
 

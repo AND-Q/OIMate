@@ -2,10 +2,16 @@
 
 from __future__ import annotations
 
+import stat
 from pathlib import Path
 from typing import Any
 
 from oimate.tools.base import RiskLevel, ToolContext, ToolResult
+
+# 单次读取文件的大小上限（10 MB），防止误读超大文件撑爆内存
+MAX_READ_FILE_BYTES = 10 * 1024 * 1024
+# 单行返回的最大字符数，超出时截断该行并标注原始长度
+MAX_LINE_CHARS = 2_000
 
 
 def resolve_tool_path(raw_path: str, workspace: Path) -> Path:
@@ -92,6 +98,34 @@ class ReadFileTool:
             )
 
         try:
+            st = target.stat()
+        except OSError as exc:
+            return ToolResult(
+                content=f"Error reading file '{raw_path}': {exc}",
+                is_error=True,
+                status="error",
+            )
+
+        # 拒绝设备文件（如 /dev/zero）、FIFO 命名管道、Socket 等非普通文件，避免卡死或撑爆内存
+        if not stat.S_ISREG(st.st_mode):
+            return ToolResult(
+                content=f"Error: '{raw_path}' is not a regular file.",
+                is_error=True,
+                status="error",
+            )
+
+        if st.st_size > MAX_READ_FILE_BYTES:
+            return ToolResult(
+                content=(
+                    f"Error: '{raw_path}' is too large to read directly "
+                    f"({st.st_size} bytes > {MAX_READ_FILE_BYTES} bytes limit). "
+                    "Use shell (e.g. head, tail, sed) to inspect a slice."
+                ),
+                is_error=True,
+                status="error",
+            )
+
+        try:
             raw_bytes = target.read_bytes()
         except OSError as exc:
             return ToolResult(
@@ -122,8 +156,41 @@ class ReadFileTool:
                 status="error",
             )
 
-        # numbered：由「行号: 该行内容」格式字符串组成的列表，行号从 1 开始计数
-        numbered = [f"{lineno}: {lines[lineno - 1]}" for lineno in range(start, end + 1)]
-        # header：顶部摘要行，依次标明文件路径、本次读取的起止行范围和总行数
-        header = f"# {raw_path} (lines {start}-{end} of {total})"
-        return ToolResult(content=header + "\n" + "\n".join(numbered))
+        # 预留顶部摘要行的字符数，正文按行边界分页截断，但始终至少返回 1 行
+        header_reserve = len(f"# {raw_path} (lines {start}-{end} of {total})\n")
+        body_budget = max(0, ctx.max_output_chars - header_reserve)
+
+        numbered: list[str] = []
+        used_chars = 0
+        actual_end = start
+        truncated = False
+
+        for lineno in range(start, end + 1):
+            raw_line = lines[lineno - 1]
+            # 单行过长时截断并标注原始长度，避免撑爆输出限制
+            if len(raw_line) > MAX_LINE_CHARS: 
+                display_line = (
+                    f"{raw_line[:MAX_LINE_CHARS]}... "
+                    f"[line truncated: {len(raw_line)} chars total]"
+                )
+            else:
+                display_line = raw_line
+
+            formatted = f"{lineno}: {display_line}"
+            added = len(formatted) + (1 if numbered else 0)
+            if numbered and used_chars + added > body_budget:
+                truncated = True
+                break
+            numbered.append(formatted)
+            used_chars += added
+            actual_end = lineno
+
+        # 顶部摘要行：标明文件路径、本次实际返回的起止行范围和总行数
+        header = f"# {raw_path} (lines {start}-{actual_end} of {total})"
+        result_text = header + "\n" + "\n".join(numbered)
+        if truncated:
+            result_text += (
+                f"\n[Output truncated at char limit ({ctx.max_output_chars}). "
+                f'Continue with read_file(path="{raw_path}", start_line={actual_end + 1})]'
+            )
+        return ToolResult(content=result_text)

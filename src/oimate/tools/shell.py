@@ -11,6 +11,9 @@ from typing import Any
 from oimate.tools.base import RiskLevel, ToolContext, ToolResult
 
 MAX_TIMEOUT_S = 300
+# 单个输出流（stdout / stderr）的内存采集上限（1 MB），防止大输出撑爆内存
+MAX_SHELL_CAPTURE_BYTES = 1 * 1024 * 1024
+_READ_CHUNK_SIZE = 65_536
 
 
 class ShellTool:
@@ -68,8 +71,18 @@ class ShellTool:
             start_new_session=True,
         )
 
+        async def _collect() -> tuple[tuple[bytes, int], tuple[bytes, int]]:
+            stdout_res, stderr_res, _ = await asyncio.gather(
+                _read_stream_capped(proc.stdout, MAX_SHELL_CAPTURE_BYTES),
+                _read_stream_capped(proc.stderr, MAX_SHELL_CAPTURE_BYTES),
+                proc.wait(),
+            )
+            return stdout_res, stderr_res
+
         try:
-            stdout_b, stderr_b = await asyncio.wait_for(proc.communicate(), timeout=timeout)
+            (stdout_b, stdout_dropped), (stderr_b, stderr_dropped) = await asyncio.wait_for(
+                _collect(), timeout=timeout
+            )
         except TimeoutError:
             await _terminate_process_group(proc)
             return ToolResult(
@@ -86,11 +99,23 @@ class ShellTool:
         exit_code = proc.returncode if proc.returncode is not None else -1
 
         parts: list[str] = [f"exit_code: {exit_code}"]
-        if stdout:
-            parts.append(f"stdout:\n{stdout}")
-        if stderr:
-            parts.append(f"stderr:\n{stderr}")
-        if not stdout and not stderr:
+        if stdout or stdout_dropped:
+            section = f"stdout:\n{stdout}" if stdout else "stdout:"
+            if stdout_dropped:
+                section += (
+                    f"\n[stdout truncated at capture limit: "
+                    f"{len(stdout_b)} bytes kept, {stdout_dropped} bytes dropped]"
+                )
+            parts.append(section)
+        if stderr or stderr_dropped:
+            section = f"stderr:\n{stderr}" if stderr else "stderr:"
+            if stderr_dropped:
+                section += (
+                    f"\n[stderr truncated at capture limit: "
+                    f"{len(stderr_b)} bytes kept, {stderr_dropped} bytes dropped]"
+                )
+            parts.append(section)
+        if not stdout and not stdout_dropped and not stderr and not stderr_dropped:
             parts.append("(no output)")
 
         return ToolResult(
@@ -98,6 +123,31 @@ class ShellTool:
             is_error=(exit_code != 0),
             status="ok" if exit_code == 0 else "error",
         )
+
+
+async def _read_stream_capped(
+    stream: asyncio.StreamReader | None,
+    max_bytes: int,
+) -> tuple[bytes, int]:
+    """分块读取子进程输出流，超上限后继续排空管道并统计丢弃字节数，避免内存膨胀或管道死锁"""
+    if stream is None:
+        return b"", 0
+    buf = bytearray()
+    dropped = 0
+    while True:
+        chunk = await stream.read(_READ_CHUNK_SIZE)
+        if not chunk:
+            break
+        remaining = max_bytes - len(buf)
+        if remaining > 0:
+            if len(chunk) <= remaining:
+                buf.extend(chunk)
+            else:
+                buf.extend(chunk[:remaining])
+                dropped += len(chunk) - remaining
+        else:
+            dropped += len(chunk)
+    return bytes(buf), dropped
 
 
 async def _terminate_process_group(proc: asyncio.subprocess.Process) -> None:

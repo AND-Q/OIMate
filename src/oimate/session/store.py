@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 import secrets
 import sqlite3
 from contextlib import closing
@@ -17,6 +18,9 @@ from oimate.session.events import (
 
 # 所有会话共用 sessions 目录下的同一个数据库文件
 _DB_FILENAME = "sessions.db"
+
+# 落盘文件中单行折行宽度，小于 read_file 单行上限以保证可完整分页读完
+SPILL_WRAP_WIDTH = 1_000
 
 # 表结构版本，记录在 PRAGMA user_version 中；修改表结构时递增
 _SCHEMA_VERSION = 1
@@ -94,7 +98,7 @@ class SessionStore:
         self.sessions_dir = sessions_dir  # 会话目录，如 ~/.oimate/sessions
         self.session_id = session_id        # 会话id
         self.db_path = sessions_dir / _DB_FILENAME  # 所有会话共用的数据库文件路径
-        self.outputs_dir = sessions_dir / session_id / "outputs"  # 预留目录，目前没有代码使用
+        self.outputs_dir = sessions_dir / session_id / "outputs"  # 超长工具输出的落盘目录
         self._events: list[SessionEvent] = list(existing_events or [])  # 本会话事件的内存副本
         self._next_sequence = (self._events[-1].sequence + 1) if self._events else 1  # 下一个序号
 
@@ -163,6 +167,39 @@ class SessionStore:
         self._events.append(event)
         self._next_sequence += 1
         return event
+
+    def write_tool_output(self, call_id: str, content: str) -> Path:
+        """将超长工具输出按行折行后写入本会话 outputs 目录，返回落盘文件绝对路径"""
+        self.outputs_dir.mkdir(parents=True, exist_ok=True)
+        path = (self.outputs_dir / f"{_sanitize_call_id(call_id)}.txt").resolve()
+        path.write_text(_wrap_long_lines(content, SPILL_WRAP_WIDTH), encoding="utf-8")
+        return path
+
+
+def _sanitize_call_id(call_id: str) -> str:
+    """将工具调用 ID 清洗为安全的文件名，防止路径分隔符或特殊字符导致路径越界"""
+    cleaned = re.sub(r"[^A-Za-z0-9._-]", "_", call_id).strip("._")
+    return cleaned or "output"
+
+
+def _wrap_long_lines(text: str, width: int = SPILL_WRAP_WIDTH) -> str:
+    """将超过指定宽度的单行硬折成多行，普通短行保持原样"""
+    chunks: list[str] = []
+    for raw_line in text.splitlines(keepends=True):
+        if raw_line.endswith("\r\n"):
+            body, ending = raw_line[:-2], "\r\n"
+        elif raw_line.endswith("\n"):
+            body, ending = raw_line[:-1], "\n"
+        else:
+            body, ending = raw_line, ""
+        if len(body) <= width:
+            chunks.append(raw_line)
+            continue
+        for i in range(0, len(body), width):
+            part = body[i : i + width]
+            is_last = i + width >= len(body)
+            chunks.append(part + (ending if is_last else "\n"))
+    return "".join(chunks)
 
 
 def list_sessions(sessions_dir: Path) -> list[SessionSummary]:

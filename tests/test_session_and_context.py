@@ -17,7 +17,7 @@ from oimate.session.events import (
     ToolResultEvent,
     UserMessageEvent,
 )
-from oimate.session.store import SessionStore, list_sessions
+from oimate.session.store import SPILL_WRAP_WIDTH, SessionStore, list_sessions
 from oimate.tools.base import ToolRegistry
 from oimate.tools.filesystem import ReadFileTool
 from oimate.tools.shell import ShellTool
@@ -202,3 +202,22 @@ def test_tool_registry_and_prefix_hash_are_order_independent() -> None:
     specs_b = tool_specs_from_registry(reg_b)
     assert [s.name for s in specs_a] == ["read_file", "shell"]
     assert compute_prefix_hash("SYS", specs_a) == compute_prefix_hash("SYS", specs_b)
+
+
+def test_session_store_write_tool_output_wraps_long_lines_and_sanitizes_id(
+    tmp_path: Path,
+) -> None:
+    store = SessionStore.create(tmp_path, session_id="spill-test")
+    long_line = "X" * (SPILL_WRAP_WIDTH * 2 + 123)
+    original = f"short header\n{long_line}\nshort footer\n"
+
+    out_path = store.write_tool_output("../weird/call:id", original)
+    assert out_path.parent == store.outputs_dir.resolve()
+    assert out_path.exists()
+
+    written_lines = out_path.read_text(encoding="utf-8").splitlines()
+    assert written_lines[0] == "short header"
+    assert written_lines[-1] == "short footer"
+    assert all(len(line) <= SPILL_WRAP_WIDTH for line in written_lines)
+    # 折行后的中间片段拼回后与原始超长行完全一致
+    assert "".join(written_lines[1:-1]) == long_line

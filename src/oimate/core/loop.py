@@ -204,6 +204,7 @@ class AgentLoop:
         tool_ctx = ToolContext(
             workspace=self.workspace,
             shell_timeout_s=self.config.shell_timeout_s,
+            max_output_chars=self.config.max_tool_output_chars,
         )
         # 步数循环
         for step in range(1, self.config.max_steps + 1):
@@ -432,6 +433,17 @@ class AgentLoop:
             status = "error"
         duration_ms = int((time.monotonic() - t0) * 1000)
 
+        # 非 read_file 工具的超长输出在写入事件前落盘，上下文仅保留首尾片段与文件路径
+        artifact_path: str | None = None
+        if call.name != "read_file" and len(content) > self.config.max_tool_output_chars:
+            spilled = self.store.write_tool_output(call.id, content)
+            artifact_path = str(spilled)
+            content = _build_spilled_preview(
+                content,
+                spilled,
+                self.config.max_tool_output_chars,
+            )
+
         ev = self.store.append(
             ToolResultEvent(
                 sequence=self.store.next_sequence(),
@@ -441,6 +453,7 @@ class AgentLoop:
                 is_error=is_error,
                 status=status,
                 duration_ms=duration_ms,
+                artifact_path=artifact_path,
             )
         )
         return _ToolStepOutcome(
@@ -454,6 +467,27 @@ class AgentLoop:
                 duration_ms=ev.duration_ms,
             ),
         )
+
+
+def _build_spilled_preview(content: str, artifact_path: Path, max_chars: int) -> str:
+    """将可保留的字符配额（max_chars 扣除省略提示后）按 40% 给开头、60% 给结尾截取首尾片段"""
+    total = len(content)
+    marker_template = (
+        "\n\n... [output truncated: {total} chars total, {omitted} chars omitted; "
+        "full output saved to {path}. "
+        "Use read_file with start_line/end_line to inspect.] ...\n\n"
+    )
+    probe_marker = marker_template.format(total=total, omitted=total, path=artifact_path)
+    budget = max(0, max_chars - len(probe_marker))
+    head_len = int(budget * 0.4)
+    tail_len = budget - head_len
+    if head_len == 0 and tail_len == 0:
+        return marker_template.format(total=total, omitted=total, path=artifact_path).strip()
+    head = content[:head_len] if head_len > 0 else ""
+    tail = content[-tail_len:] if tail_len > 0 else ""
+    omitted = max(0, total - len(head) - len(tail))
+    marker = marker_template.format(total=total, omitted=omitted, path=artifact_path)
+    return f"{head}{marker}{tail}"
 
 
 @dataclass(frozen=True)
