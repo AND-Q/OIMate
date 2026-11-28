@@ -10,11 +10,9 @@ from oimate.policy.gatekeeper import (
 from oimate.policy.hooks import (
     HookContext,
     HookPipeline,
-    PathSafetyHook,
     PostToolUseHook,
     PreToolDecision,
     PreToolUseHook,
-    build_default_hooks,
 )
 
 __all__ = [
@@ -25,9 +23,7 @@ __all__ = [
     "Gatekeeper",
     "HookContext",
     "HookPipeline",
-    "PathSafetyHook",
     "PostToolUseHook",
     "PreToolDecision",
     "PreToolUseHook",
-    "build_default_hooks",
 ]
