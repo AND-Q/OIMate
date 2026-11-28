@@ -18,7 +18,6 @@ from oimate.core.context import (
     tool_specs_from_registry,
 )
 from oimate.policy.gatekeeper import Gatekeeper
-from oimate.policy.hooks import HookContext, HookPipeline
 from oimate.providers.base import (
     ModelAdapter,
     ModelResponse,
@@ -37,7 +36,7 @@ from oimate.session.events import (
     UserMessageEvent,
 )
 from oimate.session.store import SessionStore
-from oimate.tools.base import ToolContext, ToolRegistry, ToolResult
+from oimate.tools.base import ToolContext, ToolRegistry
 
 
 # Harness 事件类
@@ -139,13 +138,11 @@ class AgentLoop:
         workspace: Path,
         config: Config,
         system_prompt: str = DEFAULT_SYSTEM_PROMPT,
-        hooks: HookPipeline | None = None,
     ) -> None:
         self.provider = provider # 模型适配器，负责与 LLM 交互
         self.store = store  # 会话事件存储器，负责记录所有对话与工具调用的事件
         self.registry = registry # 工具注册表，负责管理所有可用的 L1 工具
         self.gatekeeper = gatekeeper # 审批器，负责对工具调用进行权限检查
-        self.hooks = hooks or HookPipeline() # 工具执行前后 Hook 管道
         self.workspace = workspace.resolve() # 工作目录，所有工具调用的相对路径都基于此目录
         self.config = config # 配置对象，包含超时、最大步数等参数
         self._base_system_prompt = system_prompt # 系统提示词，作为 LLM 的初始上下文
@@ -370,42 +367,7 @@ class AgentLoop:
             )
         
         # 到这里，一定可以找到工具了
-        hook_ctx = HookContext(
-            workspace=self.workspace,
-            session_outputs_dir=self.store.outputs_dir,
-            oimate_home=self.config.oimate_home,
-            events=tuple(self.store.events),
-        )
-
-        # 1. PreToolUse Hook 检查，拦截时直接补写配对 ToolResultEvent 并跳过审批与执行
-        pre_decision = self.hooks.run_pre(call, hook_ctx)
-        if not pre_decision.allowed:
-            source = f" ({pre_decision.hook_name})" if pre_decision.hook_name else ""
-            content = f"Tool call blocked by hook{source}: {pre_decision.reason}"
-            ev = self.store.append(
-                ToolResultEvent(
-                    sequence=self.store.next_sequence(),
-                    call_id=call.id,
-                    tool_name=call.name,
-                    content=content,
-                    is_error=True,
-                    status="denied",
-                    duration_ms=0,
-                )
-            )
-            return _ToolStepOutcome(
-                approval=None,
-                finish=ToolFinishEvent(
-                    call_id=ev.call_id,
-                    tool_name=ev.tool_name,
-                    content=ev.content,
-                    is_error=True,
-                    status="denied",
-                    duration_ms=0,
-                ),
-            )
-
-        # 2. Gatekeeper 权限审批
+        # 审批
         decision = await self.gatekeeper.authorize(
             call_id=call.id,
             tool=tool,
@@ -455,31 +417,29 @@ class AgentLoop:
                 ),
             )
 
-        # 3. 执行工具
+        # 执行工具
         t0 = time.monotonic()
         try:
-            exec_result = await tool.execute(call.arguments, tool_ctx)
+            res = await tool.execute(call.arguments, tool_ctx)
+            content = res.content
+            is_error = res.is_error
+            status = res.status
         except asyncio.CancelledError:
             raise
         except Exception as exc:
-            exec_result = ToolResult(
-                content=f"Error executing tool '{call.name}': {exc}",
-                is_error=True,
-                status="error",
-            )
+            content = f"Error executing tool '{call.name}': {exc}"
+            is_error = True
+            status = "error"
         duration_ms = int((time.monotonic() - t0) * 1000)
-
-        # 4. PostToolUse Hook 串行加工结果（后续落盘将接在此步之后）
-        final_result = self.hooks.run_post(call, exec_result, hook_ctx)
 
         ev = self.store.append(
             ToolResultEvent(
                 sequence=self.store.next_sequence(),
                 call_id=call.id,
                 tool_name=call.name,
-                content=final_result.content,
-                is_error=final_result.is_error,
-                status=final_result.status,
+                content=content,
+                is_error=is_error,
+                status=status,
                 duration_ms=duration_ms,
             )
         )
