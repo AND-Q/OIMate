@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import tomllib
 from pathlib import Path
+from typing import Literal
 
 from pydantic import BaseModel, Field
 
@@ -15,6 +16,15 @@ class PolicyConfig(BaseModel):
     allow_tools: list[str] = Field(default_factory=list)
     deny_tools: list[str] = Field(default_factory=list)
     deny_shell_patterns: list[str] = Field(default_factory=list)
+
+
+class WebSearchConfig(BaseModel):
+    """联网搜索服务配置，API Key 仅从环境变量读取，不落盘保存"""
+
+    provider: Literal["tavily"] = "tavily"
+    base_url: str = "https://api.tavily.com"
+    api_key_env: str = "TAVILY_API_KEY"
+    timeout_s: float = Field(default=20.0, gt=0.0, le=60.0)
 
 
 class Config(BaseModel):
@@ -31,6 +41,7 @@ class Config(BaseModel):
     max_tool_output_chars: int = 12_000
     temperature: float | None = None
     policy: PolicyConfig = Field(default_factory=PolicyConfig)
+    web_search: WebSearchConfig = Field(default_factory=WebSearchConfig)
 
     @property
     def sessions_dir(self) -> Path:
@@ -73,13 +84,14 @@ def load_config(
     config_path = home / "config.toml"
 
     data: dict[str, object] = {}
+    web_search_data: dict[str, object] = {}
     base_url_env_name: str | None = None
     model_env_name: str | None = None
 
     if config_path.is_file():
         with config_path.open("rb") as f:
             raw_toml = tomllib.load(f)
-        # 兼容扁平顶层键与嵌套的 [model] / [runtime] / [policy] 分组写法
+        # 兼容扁平顶层键与嵌套的 [model] / [runtime] / [policy] / [web_search] 分组写法
         model_tbl = raw_toml.get("model")
         if isinstance(model_tbl, dict):
             for k in ("base_url", "model", "api_key_env", "context_window", "temperature"):
@@ -99,6 +111,11 @@ def load_config(
             ):
                 if k in runtime_tbl:
                     data[k] = runtime_tbl[k]
+        search_tbl = raw_toml.get("web_search")
+        if isinstance(search_tbl, dict):
+            for k in ("provider", "base_url", "api_key_env", "timeout_s"):
+                if k in search_tbl:
+                    web_search_data[k] = search_tbl[k]
         for k in (
             "base_url",
             "model",
@@ -142,6 +159,12 @@ def load_config(
         data["model"] = env_model
     if env_key_name := os.environ.get("OIMATE_API_KEY_ENV", "").strip():
         data["api_key_env"] = env_key_name
+    if env_search_url := os.environ.get("OIMATE_SEARCH_BASE_URL", "").strip():
+        web_search_data["base_url"] = env_search_url
+    if env_search_key_env := os.environ.get("OIMATE_SEARCH_API_KEY_ENV", "").strip():
+        web_search_data["api_key_env"] = env_search_key_env
+    if web_search_data:
+        data["web_search"] = web_search_data
 
     # CLI 命令行参数优先级最高
     if base_url_override:

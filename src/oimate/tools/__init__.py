@@ -4,7 +4,7 @@ from oimate.tools.base import RiskLevel, Tool, ToolContext, ToolRegistry, ToolRe
 from oimate.tools.filesystem import EditFileTool, ReadFileTool, WriteFileTool
 from oimate.tools.search import GlobTool, GrepTool
 from oimate.tools.shell import ShellTool
-from oimate.tools.web import WebFetchTool
+from oimate.tools.web import WebFetchTool, WebSearchTool
 
 __all__ = [
     "EditFileTool",
@@ -18,5 +18,6 @@ __all__ = [
     "ToolRegistry",
     "ToolResult",
     "WebFetchTool",
+    "WebSearchTool",
     "WriteFileTool",
 ]

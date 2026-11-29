@@ -20,12 +20,22 @@ from oimate.tools.base import ToolRegistry
 from oimate.tools.filesystem import EditFileTool, ReadFileTool, WriteFileTool
 from oimate.tools.search import GlobTool, GrepTool
 from oimate.tools.shell import ShellTool
-from oimate.tools.web import WebFetchTool
+from oimate.tools.web import WebFetchTool, WebSearchTool
 from oimate.ui.terminal import TerminalUI
 
 
-def build_default_registry() -> ToolRegistry:
+def build_default_registry(config: Config | None = None) -> ToolRegistry:
     """注册内置基础工具，ToolRegistry 会自动按名称字典序排序"""
+    search_tool = (
+        WebSearchTool(
+            provider=config.web_search.provider,
+            base_url=config.web_search.base_url,
+            api_key_env=config.web_search.api_key_env,
+            timeout_s=config.web_search.timeout_s,
+        )
+        if config is not None
+        else WebSearchTool()
+    )
     return ToolRegistry(
         [
             ReadFileTool(),
@@ -34,14 +44,18 @@ def build_default_registry() -> ToolRegistry:
             GlobTool(),
             GrepTool(),
             WebFetchTool(),
+            search_tool,
             ShellTool(),
         ]
     )
 
 
-def build_session_setup(tool_names: list[str]) -> tuple[ToolRegistry, str]:
+def build_session_setup(
+    tool_names: list[str],
+    config: Config | None = None,
+) -> tuple[ToolRegistry, str]:
     """按会话的工具名列表组装工具集与系统提示词；列表为空表示 oimate chat 的纯对话会话"""
-    available = {tool.name: tool for tool in build_default_registry().all_sorted()}
+    available = {tool.name: tool for tool in build_default_registry(config).all_sorted()}
     missing = [name for name in tool_names if name not in available]
     if missing:
         raise ValueError(f"Session uses tools that are no longer available: {', '.join(missing)}")
@@ -145,7 +159,7 @@ def _build_loop(
         base_url=config.base_url,
         temperature=config.temperature,
     )
-    registry, system_prompt = build_session_setup(tool_names)
+    registry, system_prompt = build_session_setup(tool_names, config=config)
     gatekeeper = Gatekeeper(config.policy, approval_callback=ui.approve)
     return AgentLoop(
         provider=provider,

@@ -103,3 +103,33 @@ base_url = "https://example.invalid/v1"
     cfg = load_config(oimate_home=tmp_path)
     assert cfg.model == "qwen-plus"
     assert cfg.base_url == "https://example.invalid/v1"
+
+
+def test_load_config_web_search_table_and_env_overrides(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (tmp_path / "config.toml").write_text(
+        """
+[web_search]
+provider = "tavily"
+base_url = "https://search.example.com"
+api_key_env = "CUSTOM_SEARCH_KEY"
+timeout_s = 15
+""".strip()
+        + "\n",
+        encoding="utf-8",
+    )
+    monkeypatch.delenv("OIMATE_SEARCH_BASE_URL", raising=False)
+    monkeypatch.delenv("OIMATE_SEARCH_API_KEY_ENV", raising=False)
+
+    cfg = load_config(oimate_home=tmp_path)
+    assert cfg.web_search.provider == "tavily"
+    assert cfg.web_search.base_url == "https://search.example.com"
+    assert cfg.web_search.api_key_env == "CUSTOM_SEARCH_KEY"
+    assert cfg.web_search.timeout_s == 15.0
+
+    monkeypatch.setenv("OIMATE_SEARCH_BASE_URL", "https://override.example.com")
+    monkeypatch.setenv("OIMATE_SEARCH_API_KEY_ENV", "ENV_SEARCH_KEY")
+    cfg_env = load_config(oimate_home=tmp_path)
+    assert cfg_env.web_search.base_url == "https://override.example.com"
+    assert cfg_env.web_search.api_key_env == "ENV_SEARCH_KEY"

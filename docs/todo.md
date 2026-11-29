@@ -123,14 +123,19 @@
 
   ![网页正文抓取工具 web_fetch 流程](images/web-fetch-flow.png)
 
-## [ ] 10. 联网搜索工具（`web_search`）
+## [x] 10. 联网搜索工具（`web_search`）
 
 - **需求描述**：
   - 为调研类任务提供联网检索，用户不必先给出网址。
 - **需要做到**：
-  - 默认使用 DeepSeek 搜索接口，返回标题、链接和摘要；
+  - 默认使用 Tavily 搜索接口，返回标题、链接和摘要；
   - 搜索服务可以单独配置，API Key 只从环境变量读取，未配置时给出清晰提示；
   - 返回的搜索结果标记为不可信内容。
+- **实现说明**：
+  - `config.py`：在 `Config` 新增 `web_search: WebSearchConfig`（对应 `config.toml` 的 `[web_search]` 分组，含 `provider`、`base_url`、`api_key_env`、`timeout_s`，默认 `tavily` / `https://api.tavily.com` / `TAVILY_API_KEY` / `20s`），支持 `OIMATE_SEARCH_BASE_URL` 与 `OIMATE_SEARCH_API_KEY_ENV` 覆盖；API Key 仅在调用时从环境变量读取。
+  - `tools/web.py`、`tools/__init__.py` & `cli.py`：新增 `WebSearchTool`（`risk_level = "network"`，Gatekeeper 默认自动放行，可通过 `deny_tools` 关闭），提供 `query`（非空，上限 `500` 字符）与可选 `max_results`（`1–10`，默认 `5`）；通过 `httpx.AsyncClient` 异步 `POST {base_url}/search`（`Authorization: Bearer` 鉴权，流式响应上限 `1 MB`，`401/403` 与异常均不泄露密钥）；未配置环境变量时仍保持工具注册以稳定 Prefix Cache，调用时返回明确配置引导；结果按编号列出标题、链接与摘要（单条超 `500` 字符截断）并复用 `wrap_untrusted_content` 包裹。
+
+  ![联网搜索工具 web_search 流程](images/web-search-flow.png)
 
 ## [ ] 11. 计划复述工具（`todo_write`）
 
