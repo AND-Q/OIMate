@@ -8,6 +8,7 @@ from pathlib import Path
 import pytest
 
 from oimate.config import PolicyConfig
+from oimate.policy.doom_loop import DoomLoopDetector
 from oimate.policy.gatekeeper import ApprovalRequest, ApprovalResponse, Gatekeeper
 from oimate.policy.read_tracking import FileReadTracker, snapshot_written_file
 from oimate.tools import filesystem, shell
@@ -383,3 +384,62 @@ async def test_file_read_tracker_rules_pagination_truncation_and_staleness(
     assert r_empty.metadata is not None
     tracker.record_read(r_empty.metadata)
     assert tracker.check_write("write_file", "empty.txt", tmp_path) is None
+
+
+def test_doom_loop_detector_thresholds_and_reset_rules() -> None:
+    detector = DoomLoopDetector()
+
+    # 同参数（键顺序不同也视为相同）第 1、2 次失败正常，第 3、4 次告警，第 5 次熔断
+    assert detector.record(
+        tool_name="edit_file", arguments={"path": "a.py", "old_string": "x"}, is_error=True
+    ).action == "ok"
+    assert detector.record(
+        tool_name="edit_file", arguments={"old_string": "x", "path": "a.py"}, is_error=True
+    ).action == "ok"
+
+    # 中间穿插只读工具成功，不能清零 edit_file 的失败计数
+    assert detector.record(
+        tool_name="read_file",
+        arguments={"path": "a.py"},
+        is_error=False,
+        risk_level="read",
+    ).action == "ok"
+
+    v3 = detector.record(
+        tool_name="edit_file", arguments={"path": "a.py", "old_string": "x"}, is_error=True
+    )
+    assert v3.action == "warn" and v3.count == 3 and v3.hint is not None
+
+    v4 = detector.record(
+        tool_name="edit_file", arguments={"path": "a.py", "old_string": "x"}, is_error=True
+    )
+    assert v4.action == "warn" and v4.count == 4 and v4.hint is not None
+
+    v5 = detector.record(
+        tool_name="edit_file", arguments={"path": "a.py", "old_string": "x"}, is_error=True
+    )
+    assert v5.action == "stop" and v5.count == 5 and v5.hint is not None
+
+    # 写入或执行类工具成功时清空全部失败计数
+    detector.record(
+        tool_name="write_file",
+        arguments={"path": "a.py", "content": "ok"},
+        is_error=False,
+        risk_level="write",
+    )
+    after_reset = detector.record(
+        tool_name="edit_file", arguments={"path": "a.py", "old_string": "x"}, is_error=True
+    )
+    assert after_reset.action == "ok" and after_reset.count == 1
+
+    # 只读工具自身失败后若成功，应清掉自身的计数
+    detector.record(tool_name="read_file", arguments={"path": "m.txt"}, is_error=True)
+    detector.record(tool_name="read_file", arguments={"path": "m.txt"}, is_error=True)
+    detector.record(
+        tool_name="read_file",
+        arguments={"path": "m.txt"},
+        is_error=False,
+        risk_level="read",
+    )
+    own_reset = detector.record(tool_name="read_file", arguments={"path": "m.txt"}, is_error=True)
+    assert own_reset.action == "ok" and own_reset.count == 1

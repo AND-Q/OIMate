@@ -33,7 +33,7 @@
 
   ![写前必读与防陈旧流程](images/read-before-write-flow.png)
 
-## [ ] 3. Doom-Loop 死循环熔断
+## [x] 3. Doom-Loop 死循环熔断
 
 - **需求描述**：
   - 防止模型反复用同样的调用失败，空耗 Token 或卡住一轮对话。
@@ -42,6 +42,11 @@
   - 中间有写入或执行类工具（如 `write_file`、`edit_file`、`shell`）成功时计数清零，避免误伤“改代码后重跑测试”这类正常循环；只读工具成功不清零；
   - 提示只追加在当前工具结果里，不改动历史；
   - 终止时每个工具调用仍有对应的结果，会话可以正常恢复。
+- **实现说明**：
+  - `policy/doom_loop.py`：新增 `DoomLoopDetector` 与 `DoomLoopDecision`，按 `(tool_name, 排序后的 arguments JSON)` 追踪单轮对话内的连续失败次数：第 3、4 次返回换思路提示，第 5 次触发熔断；`risk_level` 为 `write` / `exec` 的工具成功时清空全部计数，只读工具成功不清空其他调用计数。
+  - `core/loop.py`：`run_turn` 每轮初始化 `DoomLoopDetector`，在 `_finalize_tool_result` 统一收口记录结果并在写入 `ToolResultEvent` 前仅向当前结果追加提示（不改历史）；触发熔断时自动为同批次尚未执行的 `tool_call` 补写 `cancelled` 结果、记录 `ErrorEvent(code="doom_loop")` 并发出 `TurnErrorEvent` / `TurnDoneEvent(stop_reason="doom_loop")`，保证会话成对完整可 `resume`。
+
+  ![Doom-Loop 死循环熔断流程](images/doom-loop-flow.png)
 
 ## [ ] 4. 自动上下文压缩与 `/compact`
 

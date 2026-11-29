@@ -17,6 +17,7 @@ from oimate.core.context import (
     project_messages,
     tool_specs_from_registry,
 )
+from oimate.policy.doom_loop import DoomLoopDetector
 from oimate.policy.gatekeeper import Gatekeeper
 from oimate.policy.read_tracking import FileReadTracker, snapshot_written_file
 from oimate.providers.base import (
@@ -37,7 +38,7 @@ from oimate.session.events import (
     UserMessageEvent,
 )
 from oimate.session.store import SessionStore
-from oimate.tools.base import ToolContext, ToolRegistry
+from oimate.tools.base import RiskLevel, ToolContext, ToolRegistry, ToolStatus
 
 
 # Harness 事件类
@@ -203,6 +204,8 @@ class AgentLoop:
 
         # 累计这一轮用掉的 Token
         turn_usage = TokenUsage()
+        # 本轮对话的死循环熔断计数器，每次用户新提问重新计数
+        doom_loop = DoomLoopDetector()
         # 工具执行时需要的环境信息
         tool_ctx = ToolContext(
             workspace=self.workspace,
@@ -277,15 +280,54 @@ class AgentLoop:
                         arguments=call.arguments,
                     )
                     # 真正处理这个调用，它返回之前，一定已经写好了这个调用的 tool_result
-                    # 它返回一个 _ToolStepOutcome，里面有两个事件：
-                    # approval（审批结果，可能是 None）和 finish（执行结果）
-                    result_ev = await self._execute_single_call(call, tool_ctx)
+                    # 它返回一个 _ToolStepOutcome，里面包含 approval、finish 和是否熔断
+                    result_ev = await self._execute_single_call(call, tool_ctx, doom_loop)
 
                     completed_ids.add(call.id)
 
                     if result_ev.approval is not None:
                         yield result_ev.approval
                     yield result_ev.finish
+
+                    if result_ev.doom_loop_reason is not None:
+                        # 补齐同批次尚未执行的工具结果，确保每个 tool_call 严格成对可恢复
+                        for tc in response.tool_calls:
+                            if tc.id not in completed_ids:
+                                skipped = self.store.append(
+                                    ToolResultEvent(
+                                        sequence=self.store.next_sequence(),
+                                        call_id=tc.id,
+                                        tool_name=tc.name,
+                                        content=(
+                                            "Skipped: turn stopped due to repeated identical "
+                                            "tool failures (doom loop)."
+                                        ),
+                                        is_error=True,
+                                        status="cancelled",
+                                        duration_ms=0,
+                                    )
+                                )
+                                yield ToolFinishEvent(
+                                    call_id=skipped.call_id,
+                                    tool_name=skipped.tool_name,
+                                    content=skipped.content,
+                                    is_error=True,
+                                    status="cancelled",
+                                    duration_ms=0,
+                                )
+                        err = ErrorEvent(
+                            sequence=self.store.next_sequence(),
+                            code="doom_loop",
+                            message=result_ev.doom_loop_reason,
+                        )
+                        self.store.append(err)
+                        yield TurnErrorEvent(code=err.code, message=err.message)
+                        yield TurnDoneEvent(
+                            steps=step,
+                            usage=turn_usage,
+                            stop_reason="doom_loop",
+                        )
+                        return
 
             # 用户在工具执行期间按 Ctrl+C 取消时补写结果
             except asyncio.CancelledError:
@@ -313,63 +355,90 @@ class AgentLoop:
         yield TurnErrorEvent(code=err.code, message=err.message)
         yield TurnDoneEvent(steps=self.config.max_steps, usage=turn_usage, stop_reason="max_steps")
 
+    def _finalize_tool_result(
+        self,
+        *,
+        call: ToolCall,
+        doom_loop: DoomLoopDetector,
+        content: str,
+        is_error: bool,
+        status: ToolStatus,
+        duration_ms: int = 0,
+        approval: ToolApprovalEvent | None = None,
+        risk_level: RiskLevel | None = None,
+        artifact_path: str | None = None,
+        metadata: dict[str, Any] | None = None,
+    ) -> _ToolStepOutcome:
+        """更新 Doom-Loop 状态、按需在当前结果末尾追加提示、写库并打包返回事件"""
+        verdict = doom_loop.record(
+            tool_name=call.name,
+            arguments=call.arguments,
+            is_error=is_error,
+            risk_level=risk_level,
+        )
+        if verdict.hint is not None:
+            content = content + verdict.hint
+
+        ev = self.store.append(
+            ToolResultEvent(
+                sequence=self.store.next_sequence(),
+                call_id=call.id,
+                tool_name=call.name,
+                content=content,
+                is_error=is_error,
+                status=status,
+                duration_ms=duration_ms,
+                artifact_path=artifact_path,
+                metadata=metadata,
+            )
+        )
+        doom_loop_reason: str | None = None
+        if verdict.action == "stop":
+            doom_loop_reason = (
+                f"Stopped turn after {verdict.count} consecutive identical "
+                f"failures on tool '{call.name}'."
+            )
+        return _ToolStepOutcome(
+            approval=approval,
+            finish=ToolFinishEvent(
+                call_id=ev.call_id,
+                tool_name=ev.tool_name,
+                content=ev.content,
+                is_error=ev.is_error,
+                status=ev.status,
+                duration_ms=ev.duration_ms,
+            ),
+            doom_loop_reason=doom_loop_reason,
+        )
+
     async def _execute_single_call(
         self,
         call: ToolCall,
         tool_ctx: ToolContext,
+        doom_loop: DoomLoopDetector,
     ) -> _ToolStepOutcome:
         # 第1种情况：参数不合法
         if "__parse_error__" in call.arguments:
             msg = f"Error: invalid tool arguments: {call.arguments['__parse_error__']}"
-            ev = self.store.append(
-                ToolResultEvent(
-                    sequence=self.store.next_sequence(),
-                    call_id=call.id,
-                    tool_name=call.name,
-                    content=msg,
-                    is_error=True,
-                    status="error",
-                    duration_ms=0,
-                )
-            )
-            return _ToolStepOutcome(
-                approval=None,
-                finish=ToolFinishEvent(
-                    call_id=ev.call_id,
-                    tool_name=ev.tool_name,
-                    content=ev.content,
-                    is_error=True,
-                    status="error",
-                    duration_ms=0,
-                ),
+            return self._finalize_tool_result(
+                call=call,
+                doom_loop=doom_loop,
+                content=msg,
+                is_error=True,
+                status="error",
             )
         # 第2种情况：工具不存在
         tool = self.registry.get(call.name)
         if tool is None:
             msg = f"Error: unknown tool '{call.name}'."
-            ev = self.store.append(
-                ToolResultEvent(
-                    sequence=self.store.next_sequence(),
-                    call_id=call.id,
-                    tool_name=call.name,
-                    content=msg,
-                    is_error=True,
-                    status="error",
-                    duration_ms=0,
-                )
+            return self._finalize_tool_result(
+                call=call,
+                doom_loop=doom_loop,
+                content=msg,
+                is_error=True,
+                status="error",
             )
-            return _ToolStepOutcome(
-                approval=None,
-                finish=ToolFinishEvent(
-                    call_id=ev.call_id,
-                    tool_name=ev.tool_name,
-                    content=ev.content,
-                    is_error=True,
-                    status="error",
-                    duration_ms=0,
-                ),
-            )
-        
+
         # 到这里，一定可以找到工具了
         # 写前必读与防陈旧检查放在审批之前，避免未读或文件已变时先弹窗打扰用户
         if call.name in ("write_file", "edit_file"):
@@ -381,27 +450,13 @@ class AgentLoop:
                     call.name, raw_path, self.workspace
                 )
                 if block_reason is not None:
-                    ev = self.store.append(
-                        ToolResultEvent(
-                            sequence=self.store.next_sequence(),
-                            call_id=call.id,
-                            tool_name=call.name,
-                            content=block_reason,
-                            is_error=True,
-                            status="error",
-                            duration_ms=0,
-                        )
-                    )
-                    return _ToolStepOutcome(
-                        approval=None,
-                        finish=ToolFinishEvent(
-                            call_id=ev.call_id,
-                            tool_name=ev.tool_name,
-                            content=ev.content,
-                            is_error=True,
-                            status="error",
-                            duration_ms=0,
-                        ),
+                    return self._finalize_tool_result(
+                        call=call,
+                        doom_loop=doom_loop,
+                        content=block_reason,
+                        is_error=True,
+                        status="error",
+                        risk_level=tool.risk_level,
                     )
 
         # 审批
@@ -431,27 +486,14 @@ class AgentLoop:
         # 被拒绝
         if not decision.permitted:
             content = f"Tool call denied ({decision.decision}): {decision.reason}"
-            ev = self.store.append(
-                ToolResultEvent(
-                    sequence=self.store.next_sequence(),
-                    call_id=call.id,
-                    tool_name=call.name,
-                    content=content,
-                    is_error=True,
-                    status="denied",
-                    duration_ms=0,
-                )
-            )
-            return _ToolStepOutcome(
+            return self._finalize_tool_result(
+                call=call,
+                doom_loop=doom_loop,
+                content=content,
+                is_error=True,
+                status="denied",
                 approval=approval_ev,
-                finish=ToolFinishEvent(
-                    call_id=ev.call_id,
-                    tool_name=ev.tool_name,
-                    content=ev.content,
-                    is_error=True,
-                    status="denied",
-                    duration_ms=0,
-                ),
+                risk_level=tool.risk_level,
             )
 
         # 执行工具
@@ -500,29 +542,17 @@ class AgentLoop:
                 self.config.max_tool_output_chars,
             )
 
-        ev = self.store.append(
-            ToolResultEvent(
-                sequence=self.store.next_sequence(),
-                call_id=call.id,
-                tool_name=call.name,
-                content=content,
-                is_error=is_error,
-                status=status,
-                duration_ms=duration_ms,
-                artifact_path=artifact_path,
-                metadata=result_metadata,
-            )
-        )
-        return _ToolStepOutcome(
+        return self._finalize_tool_result(
+            call=call,
+            doom_loop=doom_loop,
+            content=content,
+            is_error=is_error,
+            status=status,
+            duration_ms=duration_ms,
             approval=approval_ev,
-            finish=ToolFinishEvent(
-                call_id=ev.call_id,
-                tool_name=ev.tool_name,
-                content=ev.content,
-                is_error=ev.is_error,
-                status=ev.status,
-                duration_ms=ev.duration_ms,
-            ),
+            risk_level=tool.risk_level,
+            artifact_path=artifact_path,
+            metadata=result_metadata,
         )
 
 
@@ -551,5 +581,6 @@ def _build_spilled_preview(content: str, artifact_path: Path, max_chars: int) ->
 class _ToolStepOutcome:
     """单次工具调用的处理结果，打包要交给 UI 的事件，由 run_turn 依次 yield"""
 
-    approval: ToolApprovalEvent | None  
-    finish: ToolFinishEvent 
+    approval: ToolApprovalEvent | None
+    finish: ToolFinishEvent
+    doom_loop_reason: str | None = None

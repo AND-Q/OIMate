@@ -11,10 +11,15 @@ import pytest
 
 from oimate.config import Config
 from oimate.core.context import compute_prefix_hash, project_messages
-from oimate.core.loop import AgentLoop, TurnDoneEvent
+from oimate.core.loop import AgentLoop, TurnDoneEvent, TurnErrorEvent
 from oimate.policy.gatekeeper import ApprovalRequest, ApprovalResponse, Gatekeeper
 from oimate.providers.base import TokenUsage, ToolCall
-from oimate.session.events import AssistantMessageEvent, SessionStartEvent, ToolResultEvent
+from oimate.session.events import (
+    AssistantMessageEvent,
+    ErrorEvent,
+    SessionStartEvent,
+    ToolResultEvent,
+)
 from oimate.session.store import SPILL_WRAP_WIDTH, SessionStore
 from oimate.tools.base import ToolContext, ToolRegistry
 from oimate.tools.filesystem import EditFileTool, ReadFileTool, WriteFileTool
@@ -519,6 +524,131 @@ async def test_agent_loop_read_before_write_staleness_and_resume(tmp_path: Path)
     assert "c_stale_edit" not in stale_approvals
     assert not results2["c_after_reread"].is_error
     assert target.read_text(encoding="utf-8") == "external_edit\nv3_line2\n"
+
+
+async def test_agent_loop_doom_loop_warns_stops_backfills_and_resets_on_write(
+    tmp_path: Path,
+) -> None:
+    workspace = tmp_path / "ws"
+    workspace.mkdir()
+    (workspace / "app.py").write_text("value = 1\n", encoding="utf-8")
+
+    cfg = _make_config(tmp_path)
+    store = SessionStore.create(cfg.sessions_dir, session_id="20261129-195500-doom01")
+    registry = ToolRegistry([ReadFileTool(), WriteFileTool(), EditFileTool(), ShellTool()])
+
+    async def allow_once(_req: ApprovalRequest) -> ApprovalResponse:
+        return "once"
+
+    bad_edit_args = {"path": "app.py", "old_string": "not_found", "new_string": "value = 2"}
+    provider = MockModelAdapter(
+        [
+            # 先读文件并通过第 1 次失败编辑
+            MockTurn(
+                tool_calls=[
+                    ToolCall(id="c_read1", name="read_file", arguments={"path": "app.py"}),
+                    ToolCall(id="c_fail1", name="edit_file", arguments=bad_edit_args),
+                ]
+            ),
+            # 第 2 次失败 + 穿插一次只读成功（不应清零计数）
+            MockTurn(
+                tool_calls=[
+                    ToolCall(id="c_fail2", name="edit_file", arguments=bad_edit_args),
+                    ToolCall(id="c_read2", name="read_file", arguments={"path": "app.py"}),
+                ]
+            ),
+            # 第 3 次失败应追加换思路警告
+            MockTurn(
+                tool_calls=[ToolCall(id="c_fail3", name="edit_file", arguments=bad_edit_args)]
+            ),
+            # 第 4 次失败继续警告
+            MockTurn(
+                tool_calls=[ToolCall(id="c_fail4", name="edit_file", arguments=bad_edit_args)]
+            ),
+            # 第 5 次失败触发熔断，同批次后续调用 c_after_stop 必须补写 cancelled 结果
+            MockTurn(
+                tool_calls=[
+                    ToolCall(id="c_fail5", name="edit_file", arguments=bad_edit_args),
+                    ToolCall(
+                        id="c_after_stop", name="read_file", arguments={"path": "app.py"}
+                    ),
+                ]
+            ),
+        ]
+    )
+
+    loop = AgentLoop(
+        provider=provider,
+        store=store,
+        registry=registry,
+        gatekeeper=Gatekeeper(cfg.policy, approval_callback=allow_once),
+        workspace=workspace,
+        config=cfg,
+    )
+    events = [ev async for ev in loop.run_turn("Fix app.py")]
+
+    results = {e.call_id: e for e in store.events if isinstance(e, ToolResultEvent)}
+    # 历史第 1、2 次失败未被改写；第 3、4 次末尾附加提醒；第 5 次附加熔断提示
+    assert "[Warning:" not in results["c_fail1"].content
+    assert "[Warning:" not in results["c_fail2"].content
+    assert "[Warning:" in results["c_fail3"].content
+    assert "[Warning:" in results["c_fail4"].content
+    assert "[Doom loop detected:" in results["c_fail5"].content
+
+    # 同批次后续调用已补写 cancelled，所有 tool_call 与 tool_result 严格成对
+    assert results["c_after_stop"].status == "cancelled"
+    assert results["c_after_stop"].is_error
+    all_call_ids = {
+        call.id
+        for ev in store.events
+        if isinstance(ev, AssistantMessageEvent)
+        for call in ev.tool_calls
+    }
+    assert all_call_ids == set(results.keys())
+
+    # 正确发出 doom_loop 错误与终止事件，且会话可无损 resume
+    assert any(isinstance(e, ErrorEvent) and e.code == "doom_loop" for e in store.events)
+    assert any(isinstance(e, TurnErrorEvent) and e.code == "doom_loop" for e in events)
+    done_ev = [e for e in events if isinstance(e, TurnDoneEvent)][-1]
+    assert done_ev.stop_reason == "doom_loop"
+
+    reopened = SessionStore.open(cfg.sessions_dir, store.session_id)
+    assert project_messages(reopened.events) == project_messages(store.events)
+
+    # 场景 2：写类工具成功应清零计数，不误伤“改代码后重跑测试”
+    store2 = SessionStore.create(cfg.sessions_dir, session_id="20261129-195500-doom02")
+    provider2 = MockModelAdapter(
+        [
+            MockTurn(tool_calls=[ToolCall(id="s1", name="shell", arguments={"command": "exit 1"})]),
+            MockTurn(tool_calls=[ToolCall(id="s2", name="shell", arguments={"command": "exit 1"})]),
+            MockTurn(
+                tool_calls=[
+                    ToolCall(
+                        id="w1",
+                        name="write_file",
+                        arguments={"path": "fix.txt", "content": "fixed"},
+                    )
+                ]
+            ),
+            MockTurn(tool_calls=[ToolCall(id="s3", name="shell", arguments={"command": "exit 1"})]),
+            MockTurn(tool_calls=[ToolCall(id="s4", name="shell", arguments={"command": "exit 1"})]),
+            MockTurn(content="Finished after retry."),
+        ]
+    )
+    loop2 = AgentLoop(
+        provider=provider2,
+        store=store2,
+        registry=registry,
+        gatekeeper=Gatekeeper(cfg.policy, approval_callback=allow_once),
+        workspace=workspace,
+        config=cfg,
+    )
+    events2 = [ev async for ev in loop2.run_turn("Run test and fix")]
+    results2 = {e.call_id: e for e in store2.events if isinstance(e, ToolResultEvent)}
+    assert "[Warning:" not in results2["s3"].content
+    assert "[Warning:" not in results2["s4"].content
+    done2 = [e for e in events2 if isinstance(e, TurnDoneEvent)][-1]
+    assert done2.stop_reason == "stop"
 
 
 def test_layer_dependency_boundaries() -> None:
