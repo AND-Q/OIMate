@@ -20,13 +20,22 @@ from oimate.tools.base import ToolRegistry
 from oimate.tools.filesystem import EditFileTool, ReadFileTool, WriteFileTool
 from oimate.tools.search import GlobTool, GrepTool
 from oimate.tools.shell import ShellTool
+from oimate.tools.web import WebFetchTool
 from oimate.ui.terminal import TerminalUI
 
 
 def build_default_registry() -> ToolRegistry:
     """注册内置基础工具，ToolRegistry 会自动按名称字典序排序"""
     return ToolRegistry(
-        [ReadFileTool(), WriteFileTool(), EditFileTool(), GlobTool(), GrepTool(), ShellTool()]
+        [
+            ReadFileTool(),
+            WriteFileTool(),
+            EditFileTool(),
+            GlobTool(),
+            GrepTool(),
+            WebFetchTool(),
+            ShellTool(),
+        ]
     )
 
 

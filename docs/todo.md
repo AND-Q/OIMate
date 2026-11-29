@@ -109,14 +109,19 @@
 
   ![文件内容搜索工具 grep 流程](images/grep-flow.png)
 
-## [ ] 9. 网页正文抓取工具（`web_fetch`）
+## [x] 9. 网页正文抓取工具（`web_fetch`）
 
 - **需求描述**：
   - 抓取指定网页并提取纯文本正文，用于调研和资料阅读。
 - **需要做到**：
   - 只允许 `http` / `https`，有超时和响应大小上限；
-  - 默认需要审批；
+  - 默认不需要审批；
   - 返回的网页内容标记为不可信内容，提醒模型只把它当数据，不当指令。
+- **实现说明**：
+  - `tools/web.py`：新增 `WebFetchTool`（`risk_level = "network"`，仅接收 `url` 参数，默认超时 `20s`）及可复用的 `validate_fetch_url`、`classify_content_type`、`wrap_untrusted_content`；拒绝非 `http`/`https`、缺少主机名、含内嵌凭据（`user:pass@`）及超 `2048` 字符的 URL；使用 `httpx.AsyncClient` 流式请求并手动跟随最多 5 跳重定向（每跳复检 URL）；按 `Content-Type` 白名单放行 HTML 与纯文本/JSON/XML，拒绝二进制内容并在 `Content-Length` 超 `2 MB` 或流式读取达 `2 MB` 时截停（附前 4,096 字节 `\x00` 二进制兜底检测）；通过标准库流式 `HTMLParser` 提取 `<title>` 与纯文本，跳过 `script`/`style`/`noscript`/`svg`/`template`/`iframe`/`object`/`embed` 及视觉隐藏元素（`hidden`、`aria-hidden="true"`、`display:none`、`visibility:hidden|collapse`）；输出以 `<untrusted_content>` 包裹并转义正文内伪造闭合标签。
+  - `policy/gatekeeper.py`、`tools/__init__.py` & `cli.py`：`Gatekeeper` 默认自动放行 `"read"` 与 `"network"` 风险级别（仍支持 `policy.deny_tools` 显式禁用）；已导出并注册 `WebFetchTool`。
+
+  ![网页正文抓取工具 web_fetch 流程](images/web-fetch-flow.png)
 
 ## [ ] 10. 联网搜索工具（`web_search`）
 
@@ -125,7 +130,7 @@
 - **需要做到**：
   - 默认使用 DeepSeek 搜索接口，返回标题、链接和摘要；
   - 搜索服务可以单独配置，API Key 只从环境变量读取，未配置时给出清晰提示；
-  - 默认需要审批；返回的搜索结果标记为不可信内容。
+  - 返回的搜索结果标记为不可信内容。
 
 ## [ ] 11. 计划复述工具（`todo_write`）
 

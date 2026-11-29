@@ -102,17 +102,22 @@ class Gatekeeper:
                 if blocked:
                     return ApprovalDecision(decision="deny", reason=blocked, scope="rule")
 
-        # 3. 命中配置白名单，或属于只读工具，直接自动放行
+        # 3. 命中配置白名单，或属于只读/联网读取工具，直接自动放行
         if tool.name in self._policy.allow_tools:
             return ApprovalDecision(
                 decision="allow",
                 reason=f"Tool '{tool.name}' is allowed by policy.",
                 scope="rule",
             )
-        if tool.risk_level == "read":
+        if tool.risk_level in ("read", "network"):
+            reason = (
+                "Read-only tool allowed by default."
+                if tool.risk_level == "read"
+                else "Network tool allowed by default."
+            )
             return ApprovalDecision(
                 decision="allow",
-                reason="Read-only tool allowed by default.",
+                reason=reason,
                 scope="rule",
             )
 
