@@ -11,7 +11,7 @@ from oimate.config import PolicyConfig
 from oimate.policy.gatekeeper import ApprovalRequest, ApprovalResponse, Gatekeeper
 from oimate.tools import filesystem, shell
 from oimate.tools.base import ToolContext
-from oimate.tools.filesystem import MAX_LINE_CHARS, ReadFileTool, WriteFileTool
+from oimate.tools.filesystem import MAX_LINE_CHARS, EditFileTool, ReadFileTool, WriteFileTool
 from oimate.tools.shell import ShellTool
 
 
@@ -214,5 +214,93 @@ async def test_write_file_creates_parents_overwrites_and_rejects_invalid_targets
     gk = Gatekeeper(PolicyConfig())
     decision = await gk.authorize(
         call_id="cw1", tool=tool, arguments={"path": "a.txt", "content": "x"}
+    )
+    assert not decision.permitted and decision.decision == "ask_denied"
+
+
+async def test_edit_file_replaces_uniquely_supports_replace_all_and_guards_errors(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    tool = EditFileTool()
+    ctx = ToolContext(workspace=tmp_path)
+
+    sample = tmp_path / "app.py"
+    sample.write_bytes(b"foo = 1\r\nbar = 2\r\nfoo = 3\r\n")
+
+    # 匹配多处但未开启 replace_all 时报错且不改文件
+    ambiguous = await tool.execute(
+        {"path": "app.py", "old_string": "foo", "new_string": "baz"}, ctx
+    )
+    assert ambiguous.is_error
+    assert "matched 2 times" in ambiguous.content
+    assert sample.read_bytes() == b"foo = 1\r\nbar = 2\r\nfoo = 3\r\n"
+
+    # 唯一精确匹配替换成功，且保留原 CRLF 换行
+    unique = await tool.execute(
+        {"path": "app.py", "old_string": "bar = 2", "new_string": "bar = 20"}, ctx
+    )
+    assert not unique.is_error
+    assert "replaced 1 occurrence" in unique.content
+    assert sample.read_bytes() == b"foo = 1\r\nbar = 20\r\nfoo = 3\r\n"
+
+    # replace_all=True 时替换全部匹配项
+    all_res = await tool.execute(
+        {"path": "app.py", "old_string": "foo", "new_string": "baz", "replace_all": True},
+        ctx,
+    )
+    assert not all_res.is_error
+    assert "replaced 2 occurrences" in all_res.content
+    assert sample.read_bytes() == b"baz = 1\r\nbar = 20\r\nbaz = 3\r\n"
+
+    # new_string 允许为空字符串，用于删除文本
+    delete_res = await tool.execute(
+        {"path": "app.py", "old_string": "bar = 20\r\n", "new_string": ""}, ctx
+    )
+    assert not delete_res.is_error
+    assert sample.read_bytes() == b"baz = 1\r\nbaz = 3\r\n"
+
+    # 未匹配时报错且不改文件
+    missing_match = await tool.execute(
+        {"path": "app.py", "old_string": "not_here", "new_string": "x"}, ctx
+    )
+    assert missing_match.is_error
+    assert "not found" in missing_match.content.lower()
+    assert sample.read_bytes() == b"baz = 1\r\nbaz = 3\r\n"
+
+    # 拒绝空 old_string 与无变化替换
+    empty_old = await tool.execute({"path": "app.py", "old_string": "", "new_string": "x"}, ctx)
+    assert empty_old.is_error
+    same_str = await tool.execute({"path": "app.py", "old_string": "baz", "new_string": "baz"}, ctx)
+    assert same_str.is_error
+
+    # 拒绝不存在的文件、二进制文件与非 UTF-8 文件
+    no_file = await tool.execute({"path": "nope.txt", "old_string": "a", "new_string": "b"}, ctx)
+    assert no_file.is_error and "not found" in no_file.content.lower()
+
+    binary = tmp_path / "bin.dat"
+    binary.write_bytes(b"\x00abc")
+    bin_res = await tool.execute({"path": "bin.dat", "old_string": "a", "new_string": "b"}, ctx)
+    assert bin_res.is_error and "binary" in bin_res.content.lower()
+
+    non_utf8 = tmp_path / "latin.txt"
+    non_utf8.write_bytes(b"\xff\xfehello")
+    utf8_res = await tool.execute(
+        {"path": "latin.txt", "old_string": "hello", "new_string": "hi"}, ctx
+    )
+    assert utf8_res.is_error and "utf-8" in utf8_res.content.lower()
+    assert non_utf8.read_bytes() == b"\xff\xfehello"
+
+    # 超过大小上限时拒绝编辑
+    monkeypatch.setattr(filesystem, "MAX_READ_FILE_BYTES", 5)
+    big_res = await tool.execute({"path": "app.py", "old_string": "baz", "new_string": "x"}, ctx)
+    assert big_res.is_error and "too large" in big_res.content.lower()
+
+    # edit_file 风险等级为 write，未配置审批回调时 Gatekeeper 默认拒绝
+    gk = Gatekeeper(PolicyConfig())
+    decision = await gk.authorize(
+        call_id="ce1",
+        tool=tool,
+        arguments={"path": "app.py", "old_string": "a", "new_string": "b"},
     )
     assert not decision.permitted and decision.decision == "ask_denied"

@@ -1,10 +1,11 @@
 """L1 工具层，提供不感知会话信息的无状态基础工具"""
 
 from oimate.tools.base import RiskLevel, Tool, ToolContext, ToolRegistry, ToolResult
-from oimate.tools.filesystem import ReadFileTool, WriteFileTool
+from oimate.tools.filesystem import EditFileTool, ReadFileTool, WriteFileTool
 from oimate.tools.shell import ShellTool
 
 __all__ = [
+    "EditFileTool",
     "ReadFileTool",
     "RiskLevel",
     "ShellTool",

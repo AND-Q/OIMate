@@ -69,7 +69,7 @@
 - **实现说明**：
   - `tools/filesystem.py`：新增 `WriteFileTool`（`risk_level = "write"`），支持新建或覆写 UTF-8 文本文件（含空文件），缺失的父目录通过 `mkdir(parents=True, exist_ok=True)` 自动创建，并拒绝目录及非普通文件目标；已通过 `cli.py::build_default_registry` 注册并受 `Gatekeeper` 审批约束（写前必读约束将在 #2 接入）。
 
-## [ ] 7. 文件精确编辑工具（`edit_file`）
+## [x] 7. 文件精确编辑工具（`edit_file`）
 
 - **需求描述**：
   - 支持对已有文件做小范围、确定性的文本替换，避免整文件重写带来误改。
@@ -77,6 +77,8 @@
   - 按精确文本替换，默认要求旧文本唯一匹配，可选全部替换；
   - 没有匹配或匹配到多处时，报错且不改文件；
   - 受写前必读和审批约束。
+- **实现说明**：
+  - `tools/filesystem.py`：新增 `EditFileTool`（`risk_level = "write"`），按 `old_string` 精确替换，默认要求唯一匹配、支持 `replace_all=true` 全部替换；未匹配、多处匹配、空 `old_string`、无变化替换、二进制/非 UTF-8 文件及超 10 MB 文件均直接报错且不修改原文件，写回时使用 `write_bytes` 保留原换行风格；已通过 `cli.py::build_default_registry` 注册并受 `Gatekeeper` 审批约束（写前必读约束将在 #2 接入）。
 
 ## [ ] 8. 文件名搜索工具（`glob`）
 
