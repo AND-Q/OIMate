@@ -18,7 +18,7 @@ from oimate.session.events import SessionStartEvent
 from oimate.session.store import SessionStore, list_sessions
 from oimate.tools.base import ToolRegistry
 from oimate.tools.filesystem import EditFileTool, ReadFileTool, WriteFileTool
-from oimate.tools.search import GlobTool
+from oimate.tools.search import GlobTool, GrepTool
 from oimate.tools.shell import ShellTool
 from oimate.ui.terminal import TerminalUI
 
@@ -26,7 +26,7 @@ from oimate.ui.terminal import TerminalUI
 def build_default_registry() -> ToolRegistry:
     """注册内置基础工具，ToolRegistry 会自动按名称字典序排序"""
     return ToolRegistry(
-        [ReadFileTool(), WriteFileTool(), EditFileTool(), GlobTool(), ShellTool()]
+        [ReadFileTool(), WriteFileTool(), EditFileTool(), GlobTool(), GrepTool(), ShellTool()]
     )
 
 

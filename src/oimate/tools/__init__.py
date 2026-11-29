@@ -2,12 +2,13 @@
 
 from oimate.tools.base import RiskLevel, Tool, ToolContext, ToolRegistry, ToolResult
 from oimate.tools.filesystem import EditFileTool, ReadFileTool, WriteFileTool
-from oimate.tools.search import GlobTool
+from oimate.tools.search import GlobTool, GrepTool
 from oimate.tools.shell import ShellTool
 
 __all__ = [
     "EditFileTool",
     "GlobTool",
+    "GrepTool",
     "ReadFileTool",
     "RiskLevel",
     "ShellTool",
