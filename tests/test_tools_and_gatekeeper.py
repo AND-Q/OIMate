@@ -11,7 +11,7 @@ from oimate.config import PolicyConfig
 from oimate.policy.gatekeeper import ApprovalRequest, ApprovalResponse, Gatekeeper
 from oimate.tools import filesystem, shell
 from oimate.tools.base import ToolContext
-from oimate.tools.filesystem import MAX_LINE_CHARS, ReadFileTool
+from oimate.tools.filesystem import MAX_LINE_CHARS, ReadFileTool, WriteFileTool
 from oimate.tools.shell import ShellTool
 
 
@@ -174,3 +174,45 @@ async def test_shell_tool_caps_output_without_blocking(
     assert "exit_code: 0" in res.content
     assert "stdout truncated at capture limit: 256 bytes kept" in res.content
     assert "stderr truncated at capture limit: 256 bytes kept" in res.content
+
+
+async def test_write_file_creates_parents_overwrites_and_rejects_invalid_targets(
+    tmp_path: Path,
+) -> None:
+    tool = WriteFileTool()
+    ctx = ToolContext(workspace=tmp_path)
+
+    # 自动创建缺失父目录并写入新文件
+    created = await tool.execute({"path": "nested/dir/hello.txt", "content": "a\nb\n"}, ctx)
+    assert not created.is_error
+    assert created.content.startswith("Created nested/dir/hello.txt")
+    target = tmp_path / "nested/dir/hello.txt"
+    assert target.read_text(encoding="utf-8") == "a\nb\n"
+
+    # 覆写已有文件
+    overwritten = await tool.execute({"path": "nested/dir/hello.txt", "content": "updated"}, ctx)
+    assert not overwritten.is_error
+    assert overwritten.content.startswith("Overwrote nested/dir/hello.txt")
+    assert target.read_text(encoding="utf-8") == "updated"
+
+    # 支持写入空文件
+    empty = await tool.execute({"path": "empty.txt", "content": ""}, ctx)
+    assert not empty.is_error
+    assert "(0 bytes, 0 lines)" in empty.content
+    assert (tmp_path / "empty.txt").read_bytes() == b""
+
+    # 拒绝目录和命名管道（非普通文件）
+    dir_res = await tool.execute({"path": "nested/dir", "content": "x"}, ctx)
+    assert dir_res.is_error and "directory" in dir_res.content.lower()
+
+    fifo_path = tmp_path / "out.fifo"
+    os.mkfifo(fifo_path)
+    fifo_res = await tool.execute({"path": "out.fifo", "content": "x"}, ctx)
+    assert fifo_res.is_error and "not a regular file" in fifo_res.content.lower()
+
+    # write_file 风险等级为 write，未配置审批回调时 Gatekeeper 默认拒绝
+    gk = Gatekeeper(PolicyConfig())
+    decision = await gk.authorize(
+        call_id="cw1", tool=tool, arguments={"path": "a.txt", "content": "x"}
+    )
+    assert not decision.permitted and decision.decision == "ask_denied"
