@@ -94,6 +94,18 @@ def _format_user_content(event: UserMessageEvent) -> str:
     return event.content
 
 
+COMPACTION_SUMMARY_HEADER = "以下是之前对话的摘要，仅供参考，请只回应摘要之后的消息："
+COMPACTION_SUMMARY_ACK = "已了解之前的对话摘要，请继续。"
+
+
+def format_compaction_summary(summary: str) -> str:
+    """用固定声明和明确标签包裹压缩摘要，避免模型把摘要当成新的用户指令来回应"""
+    return (
+        f"{COMPACTION_SUMMARY_HEADER}\n\n"
+        f"<conversation_summary>\n{summary}\n</conversation_summary>"
+    )
+
+
 def project_messages(events: list[SessionEvent]) -> list[Message]:
     """根据内存中的会话事件列表，直接拼出要发给模型的 messages。
 
@@ -103,31 +115,26 @@ def project_messages(events: list[SessionEvent]) -> list[Message]:
     # 空列表直接返回
     if not events:
         return []
-    
+
     # 找到最新一次 CompactionEvent 的索引，若没有则为 None
     last_compaction_idx: int | None = None
     for idx, ev in enumerate(events):
         if isinstance(ev, CompactionEvent):
             last_compaction_idx = idx
 
-    # 如果有 CompactionEvent，拼出压缩点的系统提示词和摘要，并只处理之后的事件
+    # 如果有 CompactionEvent，拼出压缩点的系统提示词、摘要与助手确认，再按序号过滤未压缩的事件
     messages: list[Message] = []
     if last_compaction_idx is not None:
         comp = events[last_compaction_idx]
         assert isinstance(comp, CompactionEvent)
         messages.append(Message(role="system", content=comp.system_prompt))
-        messages.append(
-            Message(
-                role="user",
-                content=f"[Previous conversation summary]\n{comp.summary}",
-            )
-        )
+        messages.append(Message(role="user", content=format_compaction_summary(comp.summary)))
+        messages.append(Message(role="assistant", content=COMPACTION_SUMMARY_ACK))
+        # 全表按序号过滤：自动压缩保留下来的近期轮次序号在 CompactionEvent 之前，这样才不会被吞掉
         tail_events = [
-            ev
-            for ev in events[last_compaction_idx + 1 :]
-            if ev.sequence > comp.compacted_through_sequence
+            ev for ev in events if ev.sequence > comp.compacted_through_sequence
         ]
-    # Otherwise,从第一条 SessionStartEvent 开始拼
+    # 否则从第一条 SessionStartEvent 开始拼
     else:
         first = events[0]
         if not isinstance(first, SessionStartEvent):

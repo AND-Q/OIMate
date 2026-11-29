@@ -10,12 +10,18 @@ from pathlib import Path
 import pytest
 
 from oimate.config import Config
-from oimate.core.context import compute_prefix_hash, project_messages
-from oimate.core.loop import AgentLoop, TurnDoneEvent, TurnErrorEvent
+from oimate.core.context import (
+    COMPACTION_SUMMARY_ACK,
+    COMPACTION_SUMMARY_HEADER,
+    compute_prefix_hash,
+    project_messages,
+)
+from oimate.core.loop import AgentLoop, CompactionNoticeEvent, TurnDoneEvent, TurnErrorEvent
 from oimate.policy.gatekeeper import ApprovalRequest, ApprovalResponse, Gatekeeper
 from oimate.providers.base import TokenUsage, ToolCall
 from oimate.session.events import (
     AssistantMessageEvent,
+    CompactionEvent,
     ErrorEvent,
     SessionStartEvent,
     ToolResultEvent,
@@ -649,6 +655,179 @@ async def test_agent_loop_doom_loop_warns_stops_backfills_and_resets_on_write(
     assert "[Warning:" not in results2["s4"].content
     done2 = [e for e in events2 if isinstance(e, TurnDoneEvent)][-1]
     assert done2.stop_reason == "stop"
+
+
+async def test_auto_compaction_preserves_current_turn_read_state_and_resume(
+    tmp_path: Path,
+) -> None:
+    """超过上下文阈值时自动压缩早期轮次，保留当前轮、写前必读状态，且 resume 后投影一致"""
+    workspace = tmp_path / "ws"
+    workspace.mkdir()
+    target = workspace / "notes.txt"
+    target.write_text("alpha\nbeta\n", encoding="utf-8")
+
+    # 设定较小的 context_window，使第 1 轮长对话结束后在第 2 轮稳定触发 80% 自动压缩
+    cfg = Config(
+        oimate_home=tmp_path / ".oimate",
+        context_window=900,
+        compact_threshold=0.8,
+        max_steps=10,
+        shell_timeout_s=10,
+    )
+    store = SessionStore.create(cfg.sessions_dir, session_id="20261129-233500-cmp01")
+    registry = ToolRegistry([ReadFileTool(), EditFileTool()])
+
+    async def allow_once(_req: ApprovalRequest) -> ApprovalResponse:
+        return "once"
+
+    long_reply = "很长的历史分析记录" * 120
+    provider = MockModelAdapter(
+        [
+            # 第 1 轮 step 1：读 notes.txt
+            MockTurn(
+                tool_calls=[ToolCall(id="r1", name="read_file", arguments={"path": "notes.txt"})]
+            ),
+            # 第 1 轮 step 2：产出较长回复，把上下文推高到 80% 以上
+            MockTurn(content=long_reply),
+            # 第 2 轮触发自动压缩：摘要调用（tools=[]）
+            MockTurn(content="## 目标\n- 修改 notes.txt\n## 关键文件\n- notes.txt"),
+            # 第 2 轮 step 1：基于压缩后上下文直接编辑之前读过的 notes.txt（写前必读仍应放行）
+            MockTurn(
+                tool_calls=[
+                    ToolCall(
+                        id="e1",
+                        name="edit_file",
+                        arguments={
+                            "path": "notes.txt",
+                            "old_string": "beta",
+                            "new_string": "gamma",
+                        },
+                    )
+                ]
+            ),
+            # 第 2 轮 step 2：最终回复
+            MockTurn(content="Updated notes.txt to gamma."),
+        ]
+    )
+    loop = AgentLoop(
+        provider=provider,
+        store=store,
+        registry=registry,
+        gatekeeper=Gatekeeper(cfg.policy, approval_callback=allow_once),
+        workspace=workspace,
+        config=cfg,
+    )
+
+    # 第 1 轮不触发压缩（只有 1 轮）
+    turn1_events = [ev async for ev in loop.run_turn("请先读取 notes.txt 并做详细分析")]
+    assert not any(isinstance(ev, CompactionNoticeEvent) for ev in turn1_events)
+    assert not any(isinstance(ev, CompactionEvent) for ev in store.events)
+
+    # 第 2 轮触发自动压缩
+    turn2_events = [ev async for ev in loop.run_turn("把 notes.txt 里的 beta 改成 gamma")]
+    notices = [ev for ev in turn2_events if isinstance(ev, CompactionNoticeEvent)]
+    assert len(notices) == 1
+    assert notices[0].status == "compacted"
+    assert notices[0].tokens_after < notices[0].tokens_before
+
+    # 校验摘要请求不带工具，且发给主模型的压缩后请求无相邻 user 消息
+    summary_req = provider.recorded_requests[2]
+    assert summary_req.tools == []
+    assert [m.role for m in summary_req.messages] == ["system", "user"]
+
+    main_req = provider.recorded_requests[3]
+    assert [m.role for m in main_req.messages] == ["system", "user", "assistant", "user"]
+    assert COMPACTION_SUMMARY_HEADER in main_req.messages[1].content
+    assert "<conversation_summary>" in main_req.messages[1].content
+    assert main_req.messages[2].content == COMPACTION_SUMMARY_ACK
+    assert "把 notes.txt 里的 beta 改成 gamma" in main_req.messages[3].content
+
+    # 原始历史事件不删除，写前必读照常放行，文件内容已修改，resume 投影完全一致
+    assert target.read_text(encoding="utf-8") == "alpha\ngamma\n"
+    comp_events = [ev for ev in store.events if isinstance(ev, CompactionEvent)]
+    assert len(comp_events) == 1
+    assert any(ev.call_id == "r1" for ev in store.events if isinstance(ev, ToolResultEvent))
+
+    reopened = SessionStore.open(cfg.sessions_dir, store.session_id)
+    assert project_messages(reopened.events) == project_messages(store.events)
+
+
+@pytest.mark.parametrize(
+    "bad_summary_turn",
+    [
+        MockTurn(content="   "),
+        MockTurn(content="truncated summary", stop_reason="length"),
+        MockTurn(error=RuntimeError("upstream 502")),
+    ],
+    ids=["empty", "length_truncated", "exception"],
+)
+async def test_auto_compaction_failure_preserves_history_and_continues_turn(
+    tmp_path: Path,
+    bad_summary_turn: MockTurn,
+) -> None:
+    """摘要失败时不写 CompactionEvent、记录 ErrorEvent 并提示，自动压缩继续用原上下文完成回答"""
+    workspace = tmp_path / "ws"
+    workspace.mkdir()
+    cfg = Config(
+        oimate_home=tmp_path / ".oimate",
+        context_window=600,
+        compact_threshold=0.8,
+        max_steps=5,
+        shell_timeout_s=10,
+    )
+    store = SessionStore.create(cfg.sessions_dir, session_id="20261129-233600-cmpfail")
+    provider = MockModelAdapter(
+        [
+            MockTurn(content="很长的旧回复内容" * 100),
+            bad_summary_turn,
+            MockTurn(content="Still answered with original history."),
+        ]
+    )
+    loop = AgentLoop(
+        provider=provider,
+        store=store,
+        registry=ToolRegistry([]),
+        gatekeeper=Gatekeeper(cfg.policy),
+        workspace=workspace,
+        config=cfg,
+    )
+
+    _ = [ev async for ev in loop.run_turn("第一轮提问")]
+    events = [ev async for ev in loop.run_turn("第二轮提问")]
+
+    assert not any(isinstance(ev, CompactionEvent) for ev in store.events)
+    assert any(isinstance(ev, ErrorEvent) and ev.code == "compaction_failed" for ev in store.events)
+    assert any(isinstance(ev, TurnErrorEvent) and ev.code == "compaction_failed" for ev in events)
+    done_ev = [ev for ev in events if isinstance(ev, TurnDoneEvent)][-1]
+    assert done_ev.stop_reason == "stop"
+
+
+async def test_manual_compaction_skips_when_summary_not_shorter(tmp_path: Path) -> None:
+    """生成的摘要不比原历史更短时，不写入 CompactionEvent 并提示跳过"""
+    workspace = tmp_path / "ws"
+    workspace.mkdir()
+    cfg = _make_config(tmp_path)
+    store = SessionStore.create(cfg.sessions_dir, session_id="20261129-233700-cmpgrow")
+    provider = MockModelAdapter(
+        [
+            MockTurn(content="ok"),
+            MockTurn(content="这是一段比原本短对话长很多的详细总结" * 20),
+        ]
+    )
+    loop = AgentLoop(
+        provider=provider,
+        store=store,
+        registry=ToolRegistry([]),
+        gatekeeper=Gatekeeper(cfg.policy),
+        workspace=workspace,
+        config=cfg,
+    )
+
+    _ = [ev async for ev in loop.run_turn("hi")]
+    outcome = await loop.compact(manual=True)
+    assert outcome.status == "skipped"
+    assert outcome.not_shorter is True
+    assert not any(isinstance(ev, CompactionEvent) for ev in store.events)
 
 
 def test_layer_dependency_boundaries() -> None:

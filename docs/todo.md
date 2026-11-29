@@ -48,7 +48,7 @@
 
   ![Doom-Loop 死循环熔断流程](images/doom-loop-flow.png)
 
-## [ ] 4. 自动上下文压缩与 `/compact`
+## [x] 4. 自动上下文压缩与 `/compact`
 
 - **需求描述**：
   - 输入接近上下文窗口上限时自动压缩早期历史，延长可用的对话长度，原始记录保持不变。
@@ -57,6 +57,12 @@
   - 只在完整的对话轮次边界切分并保留最近的轮次（当前用户提问一定保留），不把 `tool_call` 和 `tool_result` 从中间拆开；
   - 用主模型（不带工具）把早期历史生成简明摘要（目标、已完成、关键文件、待办）并写入 `CompactionEvent`；原始历史不删除，`resume` 后结果一致；摘要失败时不写压缩记录并提示用户；
   - 摘要前注明“以下是之前对话的摘要，仅供参考，请只回应摘要之后的消息”，且不与紧随其后的用户消息形成两条相邻的 `user` 消息。
+- **实现说明**：
+  - `core/compaction.py`：新增 `estimate_text_tokens` / `estimate_request_tokens`（非 ASCII 按每字 1 token、ASCII 按每 4 字符 1 token，汇总消息与工具定义）、`split_events_for_compaction`（按 `UserMessageEvent` 完整轮次切分，不拆 `tool_call`/`tool_result`；自动压缩只保留当前轮、手动 `/compact` 压缩全部已完成轮次）及 `build_summary_messages`（将旧摘要与待压缩轮次拼成纯文本抄本，单条超长工具输出截断至 2,000 字符，要求按目标/已完成/关键文件/待办四段合并去重）。
+  - `config.py` & `core/context.py`：`Config` 增加 `compact_threshold`（默认 `0.8`）；`project_messages` 改为全表按 `sequence > compacted_through_sequence` 过滤，确保自动压缩保留下来的当前轮不丢失，并以“以下是之前对话的摘要，仅供参考，请只回应摘要之后的消息” + `<conversation_summary>` 包裹摘要、紧跟一条简短 `assistant` 确认消息，消除相邻 `user` 消息。
+  - `core/loop.py` & `ui/terminal.py`：`AgentLoop.compact` 统一处理自动与手动压缩，使用主模型 `tools=[]` 生成摘要；拒绝空回复、`finish_reason == "length"`、异常与“摘要不比原历史更短”的情况（不写 `CompactionEvent`，失败记 `ErrorEvent(code="compaction_failed")` 且自动压缩不阻断对话），原始事件一条不删以保持 `FileReadTracker` 与 `resume` 一致；终端新增 `/compact` 命令并渲染自动压缩通知。
+
+  ![自动上下文压缩与 /compact 流程](images/compaction-flow.png)
 
 ## [x] 5. 文件写入工具（`write_file`）
 
@@ -85,7 +91,6 @@
   - 让模型按通配符快速列出目录结构，不必用 `shell` 拼 `find`。
 - **需要做到**：
   - 默认搜索工作区，也可以指定外部普通目录，默认跳过 `.git`、`node_modules` 等忽略目录，默认不跟随软链接；
-  - macOS 下搜索家目录时跳过会触发隐私弹窗的目录；
   - 结果按路径排序且有数量上限，超出时告知总数。
 
 ## [ ] 8. 文件内容搜索工具（`grep`）
@@ -102,7 +107,6 @@
   - 抓取指定网页并提取纯文本正文，用于调研和资料阅读。
 - **需要做到**：
   - 只允许 `http` / `https`，有超时和响应大小上限；
-  - 默认需要审批；
   - 返回的网页内容标记为不可信内容，提醒模型只把它当数据，不当指令。
 
 ## [ ] 10. 联网搜索工具（`web_search`）

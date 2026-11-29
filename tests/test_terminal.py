@@ -16,7 +16,7 @@ from oimate.core.context import project_messages
 from oimate.core.loop import AgentLoop
 from oimate.policy.gatekeeper import Gatekeeper
 from oimate.providers.base import ToolCall
-from oimate.session.events import ToolResultEvent
+from oimate.session.events import CompactionEvent, ToolResultEvent
 from oimate.session.store import SessionStore
 from oimate.tools.base import ToolRegistry
 from oimate.tools.shell import ShellTool
@@ -69,4 +69,44 @@ async def test_interrupt_at_approval_prompt_cancels_only_the_turn(
     call_ids = {call.id for m in messages if m.role == "assistant" for call in m.tool_calls}
     result_ids = {m.tool_call_id for m in messages if m.role == "tool"}
     assert call_ids == result_ids
+
+
+async def test_terminal_manual_compact_command(tmp_path: Path) -> None:
+    """终端输入 /compact：无历史时跳过，有历史时全量压缩，再次输入时提示已无新轮次"""
+    workspace = tmp_path / "ws"
+    workspace.mkdir()
+    cfg = Config(oimate_home=tmp_path / ".oimate")
+    store = SessionStore.create(cfg.sessions_dir, session_id="manual-compact")
+    provider = MockModelAdapter(
+        [
+            MockTurn(content="这是一段较长的第一轮助手分析回复内容" * 20),
+            MockTurn(content="## 目标\n- 简短摘要"),
+        ]
+    )
+    output = io.StringIO()
+
+    with create_pipe_input() as pipe, create_app_session(input=pipe, output=DummyOutput()):
+        ui = TerminalUI(console=Console(file=output, color_system=None))
+        loop = AgentLoop(
+            provider=provider,
+            store=store,
+            registry=ToolRegistry([]),
+            gatekeeper=Gatekeeper(cfg.policy, approval_callback=ui.approve),
+            workspace=workspace,
+            config=cfg,
+        )
+        # 刚启动先 /compact（跳过）→ 聊 1 轮 → /compact（压缩）→ 再 /compact（跳过）→ /exit
+        pipe.send_text("/compact\r第一轮长对话\r/compact\r/compact\r/exit\r")
+        await ui.run(loop)
+
+    rendered = output.getvalue()
+    assert "No conversation history available to compact." in rendered
+    assert "Context compacted:" in rendered
+    # 只发了 2 次模型请求：第 1 轮对话 + 第 2 次 /compact 的摘要调用（第 1、3 次 /compact 未调模型）
+    assert len(provider.recorded_requests) == 2
+    assert provider.recorded_requests[1].tools == []
+    comp_events = [ev for ev in store.events if isinstance(ev, CompactionEvent)]
+    assert len(comp_events) == 1
+    assert "简短摘要" in comp_events[0].summary
+
 

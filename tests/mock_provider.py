@@ -34,6 +34,7 @@ class MockTurn:
     )
     stop_reason: str | None = None
     chunk_size: int = 16
+    error: Exception | None = None
 
 
 @dataclass
@@ -70,6 +71,8 @@ class MockModelAdapter:
             )
         turn = self._turns[self._cursor]
         self._cursor += 1
+        if turn.error is not None:
+            raise turn.error
 
         step = max(1, turn.chunk_size)
         if turn.reasoning:

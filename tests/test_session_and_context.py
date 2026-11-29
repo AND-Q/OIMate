@@ -8,7 +8,19 @@ from pathlib import Path
 
 import pytest
 
-from oimate.core.context import compute_prefix_hash, project_messages, tool_specs_from_registry
+from oimate.core.compaction import (
+    SUMMARY_TRANSCRIPT_TOOL_MAX_CHARS,
+    build_summary_messages,
+    estimate_text_tokens,
+    split_events_for_compaction,
+)
+from oimate.core.context import (
+    COMPACTION_SUMMARY_ACK,
+    COMPACTION_SUMMARY_HEADER,
+    compute_prefix_hash,
+    project_messages,
+    tool_specs_from_registry,
+)
 from oimate.providers.base import TokenUsage, ToolCall
 from oimate.session.events import (
     AssistantMessageEvent,
@@ -189,10 +201,97 @@ def test_project_messages_is_deterministic_and_respects_compaction() -> None:
     projected_a = project_messages(events)
     projected_b = project_messages(events)
     assert projected_a == projected_b
-    assert [m.role for m in projected_a] == ["system", "user", "user"]
+    assert [m.role for m in projected_a] == ["system", "user", "assistant", "user"]
     assert projected_a[0].content == "SYS_V2_WITH_MEMORY"
-    assert "Summary of old turns" in projected_a[1].content
-    assert "new q" in projected_a[2].content and "T2" in projected_a[2].content
+    assert COMPACTION_SUMMARY_HEADER in projected_a[1].content
+    assert "<conversation_summary>\nSummary of old turns\n</conversation_summary>" in (
+        projected_a[1].content
+    )
+    assert projected_a[2].content == COMPACTION_SUMMARY_ACK
+    assert "new q" in projected_a[3].content and "T2" in projected_a[3].content
+
+
+def test_project_messages_keeps_retained_turn_before_compaction_event() -> None:
+    """自动压缩时当前提问序号在 CompactionEvent 之前，投影时必须完整保留"""
+    events = [
+        _start_event("s1"),
+        UserMessageEvent(sequence=2, content="old q", runtime_context="T1"),
+        AssistantMessageEvent(sequence=3, content="old a"),
+        # 当前提问先入库（seq=4），随后自动压缩写入 CompactionEvent（seq=5，覆盖到 seq=3）
+        UserMessageEvent(sequence=4, content="current q", runtime_context="T2"),
+        CompactionEvent(
+            sequence=5,
+            summary="Old summary",
+            compacted_through_sequence=3,
+            system_prompt="SYS",
+            prefix_hash="h",
+        ),
+        AssistantMessageEvent(sequence=6, content="current a"),
+    ]
+    projected = project_messages(events)
+    assert [m.role for m in projected] == ["system", "user", "assistant", "user", "assistant"]
+    assert "Old summary" in projected[1].content
+    assert "current q" in projected[3].content
+    assert projected[4].content == "current a"
+
+
+def test_compaction_token_estimator_and_turn_splitting() -> None:
+    assert estimate_text_tokens("") == 0
+    # 中文每字约 1 token，ASCII 每 4 字符约 1 token
+    assert estimate_text_tokens("你好世界") == 4
+    assert estimate_text_tokens("abcdefgh") == 2
+    assert estimate_text_tokens("你好abcd") == 3
+
+    events = [
+        _start_event("s1"),
+        UserMessageEvent(sequence=2, content="turn 1"),
+        AssistantMessageEvent(
+            sequence=3,
+            content="",
+            tool_calls=[ToolCall(id="c1", name="read_file", arguments={"path": "a.py"})],
+        ),
+        ToolResultEvent(
+            sequence=4,
+            call_id="c1",
+            tool_name="read_file",
+            content="X" * (SUMMARY_TRANSCRIPT_TOOL_MAX_CHARS + 500),
+        ),
+        AssistantMessageEvent(sequence=5, content="done 1"),
+        UserMessageEvent(sequence=6, content="turn 2"),
+    ]
+
+    # 仅 1 轮时自动压缩跳过，手动压缩允许全部压掉
+    one_turn_only = events[:5]
+    assert split_events_for_compaction(one_turn_only, keep_last_turn=True) is None
+    manual_one = split_events_for_compaction(one_turn_only, keep_last_turn=False)
+    assert manual_one is not None
+    assert manual_one.compacted_through_sequence == 5
+    assert manual_one.compacted_turns == 1
+
+    # 2 轮时自动压缩只保留最后 1 轮，且完整包含第 1 轮的 tool_call 与 tool_result
+    auto_plan = split_events_for_compaction(events, keep_last_turn=True)
+    assert auto_plan is not None
+    assert auto_plan.compacted_through_sequence == 5
+    assert [e.sequence for e in auto_plan.events_to_compact] == [2, 3, 4, 5]
+
+    # 抄本截断超长工具输出并带出旧摘要
+    summary_msgs = build_summary_messages("Earlier summary", auto_plan.events_to_compact)
+    assert [m.role for m in summary_msgs] == ["system", "user"]
+    assert "Earlier summary" in summary_msgs[1].content
+    assert "省略 500 字符" in summary_msgs[1].content
+
+    # 手动全压后再压一次（无新对话）应返回 None
+    after_manual = [
+        *events,
+        CompactionEvent(
+            sequence=7,
+            summary="All done",
+            compacted_through_sequence=6,
+            system_prompt="SYS",
+            prefix_hash="h",
+        ),
+    ]
+    assert split_events_for_compaction(after_manual, keep_last_turn=False) is None
 
 
 def test_tool_registry_and_prefix_hash_are_order_independent() -> None:

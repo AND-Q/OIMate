@@ -22,6 +22,7 @@ context_window = 64000
 
 [runtime]
 max_steps = 15
+compact_threshold = 0.75
 
 [policy]
 deny_tools = ["shell"]
@@ -39,6 +40,7 @@ deny_tools = ["shell"]
     assert cfg.base_url == "https://api.deepseek.com"
     assert cfg.model == "cli-model"
     assert cfg.context_window == 64000
+    assert cfg.compact_threshold == 0.75
     assert cfg.max_steps == 15
     assert cfg.policy.deny_tools == ["shell"]
     assert cfg.resolve_api_key() == "sk-test-123"

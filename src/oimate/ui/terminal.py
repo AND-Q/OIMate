@@ -16,6 +16,7 @@ from rich.text import Text
 from oimate.core.loop import (
     AgentLoop,
     AssistantDoneEvent,
+    CompactionNoticeEvent,
     ReasoningDeltaEvent,
     TextDeltaEvent,
     ToolApprovalEvent,
@@ -106,7 +107,7 @@ class TerminalUI:
                 f"Model:     [green]{loop.provider.model}[/green]\n"
                 f"Workspace: {loop.workspace}\n"
                 f"Prefix:    [dim]{start_ev.prefix_hash}[/dim]\n"
-                f"Commands:  [dim]/help  /usage  /exit[/dim]",
+                f"Commands:  [dim]/help  /usage  /compact  /exit[/dim]",
                 border_style="blue",
             )
         )
@@ -126,7 +127,7 @@ class TerminalUI:
                 continue
 
             if user_text.startswith("/"):
-                if self._handle_slash_command(user_text, loop, start_ev.session_id):
+                if await self._handle_slash_command(user_text, loop, start_ev.session_id):
                     return
                 continue
 
@@ -153,8 +154,8 @@ class TerminalUI:
             f"Cumulative usage: {_format_usage(loop.session_usage())}[/dim]"
         )
 
-    def _handle_slash_command(self, cmd: str, loop: AgentLoop, session_id: str) -> bool:
-        """处理 /help、/usage、/exit（/quit 同 /exit）等命令，返回 True 表示退出主循环"""
+    async def _handle_slash_command(self, cmd: str, loop: AgentLoop, session_id: str) -> bool:
+        """处理 /help、/usage、/compact、/exit（/quit 同 /exit）等命令，返回 True 表示退出主循环"""
         verb = cmd.split()[0].lower()
         if verb in ("/exit", "/quit"):
             self._print_goodbye(session_id)
@@ -162,13 +163,37 @@ class TerminalUI:
         if verb == "/help":
             self.console.print(
                 "[bold]Commands:[/bold]\n"
-                "  /help   Show this help message\n"
-                "  /usage  Show cumulative token & prefix cache stats\n"
-                "  /exit   Exit OIMate (resume later with `oimate resume`)"
+                "  /help     Show this help message\n"
+                "  /usage    Show cumulative token & prefix cache stats\n"
+                "  /compact  Summarize conversation history to free context space\n"
+                "  /exit     Exit OIMate (resume later with `oimate resume`)"
             )
             return False
         if verb == "/usage":
             self.console.print(f"[cyan]Session usage:[/cyan] {_format_usage(loop.session_usage())}")
+            return False
+        if verb == "/compact":
+            self.console.print("[dim]Compacting context...[/dim]")
+            compact_task = asyncio.create_task(loop.compact(manual=True))
+            try:
+                outcome = await compact_task
+            except (KeyboardInterrupt, asyncio.CancelledError):
+                compact_task.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await compact_task
+                self.console.print("\n[yellow][Compaction cancelled][/yellow]")
+                return False
+            if outcome.status == "compacted":
+                self.console.print(
+                    f"[cyan]Context compacted:[/cyan] "
+                    f"~{outcome.tokens_before:,} → ~{outcome.tokens_after:,} tokens"
+                )
+            elif outcome.status == "skipped":
+                self.console.print(f"[dim]{escape_markup(outcome.reason)}[/dim]")
+            else:
+                self.console.print(
+                    f"[bold red]Compaction failed:[/bold red] {escape_markup(outcome.reason)}"
+                )
             return False
         self.console.print(f"[yellow]Unknown command: {verb}[/yellow] (try /help)")
         return False
@@ -219,6 +244,14 @@ class TerminalUI:
                     f"  [{style}]→ {event.status} ({event.duration_ms}ms)[/{style}]\n"
                     f"[dim]{preview}[/dim]",
                 )
+            elif isinstance(event, CompactionNoticeEvent):
+                if event.status == "compacted":
+                    self.console.print(
+                        f"[dim]⟳ Context compacted "
+                        f"(~{event.tokens_before:,} → ~{event.tokens_after:,} tokens)[/dim]"
+                    )
+                else:
+                    self.console.print(f"[yellow]⟳ {escape_markup(event.reason)}[/yellow]")
             elif isinstance(event, TurnErrorEvent):
                 self.console.print(f"[bold red]⚠ {event.code}:[/bold red] {event.message}")
             elif isinstance(event, TurnDoneEvent):

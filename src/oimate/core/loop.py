@@ -7,9 +7,14 @@ import time
 from collections.abc import AsyncIterator
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from oimate.config import Config
+from oimate.core.compaction import (
+    build_summary_messages,
+    estimate_request_tokens,
+    split_events_for_compaction,
+)
 from oimate.core.context import (
     DEFAULT_SYSTEM_PROMPT,
     build_runtime_context,
@@ -32,6 +37,7 @@ from oimate.providers.base import (
 from oimate.session.events import (
     ApprovalEvent,
     AssistantMessageEvent,
+    CompactionEvent,
     ErrorEvent,
     SessionStartEvent,
     ToolResultEvent,
@@ -115,6 +121,27 @@ class TurnErrorEvent:
     message: str
 
 
+@dataclass(frozen=True)
+class CompactionNoticeEvent:
+    """上下文压缩通知事件，用于向 UI 反馈自动压缩成功或因未缩短而跳过"""
+
+    status: Literal["compacted", "skipped"]
+    tokens_before: int
+    tokens_after: int
+    reason: str = ""
+
+
+@dataclass(frozen=True)
+class CompactionOutcome:
+    """单次上下文压缩的执行结果，供 run_turn 与 /compact 命令读取"""
+
+    status: Literal["compacted", "skipped", "failed"]
+    tokens_before: int = 0
+    tokens_after: int = 0
+    reason: str = ""
+    not_shorter: bool = False
+
+
 HarnessEvent = (
     TextDeltaEvent
     | ReasoningDeltaEvent
@@ -122,6 +149,7 @@ HarnessEvent = (
     | ToolStartEvent
     | ToolApprovalEvent
     | ToolFinishEvent
+    | CompactionNoticeEvent
     | TurnDoneEvent
     | TurnErrorEvent
 )
@@ -185,6 +213,99 @@ class AgentLoop:
                 total = total + ev.usage
         return total
 
+    def _record_compaction_failure(
+        self,
+        reason: str,
+        tokens_before: int,
+    ) -> CompactionOutcome:
+        """记录摘要失败的 ErrorEvent 并返回失败结果，不写入 CompactionEvent"""
+        self.store.append(
+            ErrorEvent(
+                sequence=self.store.next_sequence(),
+                code="compaction_failed",
+                message=reason,
+                recoverable=True,
+            )
+        )
+        return CompactionOutcome(
+            status="failed",
+            tokens_before=tokens_before,
+            tokens_after=tokens_before,
+            reason=reason,
+        )
+
+    async def compact(self, *, manual: bool = False) -> CompactionOutcome:
+        """执行一次上下文压缩；manual=False 时保留当前轮，manual=True 时压缩全部已完成轮次"""
+        self.ensure_started()
+        messages_before = project_messages(self.store.events)
+        tokens_before = estimate_request_tokens(messages_before, self._tool_specs)
+
+        plan = split_events_for_compaction(self.store.events, keep_last_turn=not manual)
+        if plan is None:
+            return CompactionOutcome(
+                status="skipped",
+                tokens_before=tokens_before,
+                tokens_after=tokens_before,
+                reason="No conversation history available to compact.",
+            )
+
+        summary_messages = build_summary_messages(plan.prev_summary, plan.events_to_compact)
+        response: ModelResponse | None = None
+        try:
+            async for chunk in self.provider.stream(summary_messages, []):
+                if isinstance(chunk, ResponseDoneChunk):
+                    response = chunk.response
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            return self._record_compaction_failure(f"Compaction failed: {exc}", tokens_before)
+
+        if response is None:
+            return self._record_compaction_failure(
+                "Compaction failed: model stream ended without a final response.",
+                tokens_before,
+            )
+        if response.stop_reason == "length":
+            return self._record_compaction_failure(
+                "Compaction failed: summary output was truncated (finish_reason=length).",
+                tokens_before,
+            )
+        summary = response.content.strip()
+        if not summary:
+            return self._record_compaction_failure(
+                "Compaction failed: model returned an empty summary.",
+                tokens_before,
+            )
+
+        system_prompt = self._base_system_prompt
+        prefix_hash = compute_prefix_hash(system_prompt, self._tool_specs)
+        candidate = CompactionEvent(
+            sequence=self.store.next_sequence(),
+            summary=summary,
+            compacted_through_sequence=plan.compacted_through_sequence,
+            system_prompt=system_prompt,
+            prefix_hash=prefix_hash,
+            tokens_before=tokens_before,
+            tokens_after=0,
+        )
+        projected_after = project_messages([*self.store.events, candidate])
+        tokens_after = estimate_request_tokens(projected_after, self._tool_specs)
+        if tokens_after >= tokens_before:
+            return CompactionOutcome(
+                status="skipped",
+                tokens_before=tokens_before,
+                tokens_after=tokens_after,
+                reason="Summary is not shorter than existing context; skipped compaction.",
+                not_shorter=True,
+            )
+
+        self.store.append(candidate.model_copy(update={"tokens_after": tokens_after}))
+        return CompactionOutcome(
+            status="compacted",
+            tokens_before=tokens_before,
+            tokens_after=tokens_after,
+        )
+
     async def run_turn(self, user_text: str) -> AsyncIterator[HarnessEvent]:
         """执行一轮用户对话，直到模型给出最终回复、达到 max_steps 上限或被中断"""
         
@@ -214,8 +335,30 @@ class AgentLoop:
         )
         # 步数循环
         for step in range(1, self.config.max_steps + 1):
-            # 把全部历史事件拼成消息列表
+            # 把全部历史事件拼成消息列表，并在超阈值时自动压缩早期轮次
             messages = project_messages(self.store.events)
+            compact_limit = int(self.config.context_window * self.config.compact_threshold)
+            if (
+                compact_limit > 0
+                and estimate_request_tokens(messages, self._tool_specs) > compact_limit
+            ):
+                outcome = await self.compact(manual=False)
+                if outcome.status == "compacted":
+                    yield CompactionNoticeEvent(
+                        status="compacted",
+                        tokens_before=outcome.tokens_before,
+                        tokens_after=outcome.tokens_after,
+                    )
+                    messages = project_messages(self.store.events)
+                elif outcome.status == "failed":
+                    yield TurnErrorEvent(code="compaction_failed", message=outcome.reason)
+                elif outcome.status == "skipped" and outcome.not_shorter:
+                    yield CompactionNoticeEvent(
+                        status="skipped",
+                        tokens_before=outcome.tokens_before,
+                        tokens_after=outcome.tokens_after,
+                        reason=outcome.reason,
+                    )
             # 用来存放模型的完整回复（先设置为None）
             response: ModelResponse | None = None
 

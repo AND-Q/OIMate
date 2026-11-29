@@ -25,6 +25,7 @@ class Config(BaseModel):
     model: str = "gpt-4o-mini"
     api_key_env: str = "OPENAI_API_KEY"
     context_window: int = 128_000
+    compact_threshold: float = Field(default=0.8, gt=0.0, le=1.0)
     max_steps: int = 25
     shell_timeout_s: int = 60
     max_tool_output_chars: int = 12_000
@@ -90,7 +91,12 @@ def load_config(
                 model_env_name = model_tbl["model_env"].strip()
         runtime_tbl = raw_toml.get("runtime")
         if isinstance(runtime_tbl, dict):
-            for k in ("max_steps", "shell_timeout_s", "max_tool_output_chars"):
+            for k in (
+                "compact_threshold",
+                "max_steps",
+                "shell_timeout_s",
+                "max_tool_output_chars",
+            ):
                 if k in runtime_tbl:
                     data[k] = runtime_tbl[k]
         for k in (
@@ -98,6 +104,7 @@ def load_config(
             "model",
             "api_key_env",
             "context_window",
+            "compact_threshold",
             "max_steps",
             "shell_timeout_s",
             "max_tool_output_chars",
