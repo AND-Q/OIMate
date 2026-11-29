@@ -30,6 +30,7 @@ from oimate.session.store import SPILL_WRAP_WIDTH, SessionStore
 from oimate.tools.base import ToolContext, ToolRegistry
 from oimate.tools.filesystem import EditFileTool, ReadFileTool, WriteFileTool
 from oimate.tools.shell import ShellTool
+from oimate.tools.todo import TodoWriteTool
 from tests.mock_provider import MockModelAdapter, MockTurn
 
 
@@ -828,6 +829,103 @@ async def test_manual_compaction_skips_when_summary_not_shorter(tmp_path: Path) 
     assert outcome.status == "skipped"
     assert outcome.not_shorter is True
     assert not any(isinstance(ev, CompactionEvent) for ev in store.events)
+
+
+async def test_todo_write_survives_compaction_keeps_prefix_stable_and_clears_when_done(
+    tmp_path: Path,
+) -> None:
+    """todo_write 不污染 system_prompt，压缩后保留未完成项、不破坏前缀缓存，全部完成后不再保留"""
+    workspace = tmp_path / "ws"
+    workspace.mkdir()
+    cfg = _make_config(tmp_path)
+    store = SessionStore.create(cfg.sessions_dir, session_id="20261130-011000-todocmp")
+
+    provider = MockModelAdapter(
+        [
+            # 第 1 轮：提交包含已完成/进行中/待办/已取消的清单，然后给一段较长回复确保压缩能变短
+            MockTurn(
+                tool_calls=[
+                    ToolCall(
+                        id="call_todo_1",
+                        name="todo_write",
+                        arguments={
+                            "todos": [
+                                {"content": "分析需求", "status": "completed"},
+                                {"content": "实现功能", "status": "in_progress"},
+                                {"content": "补齐测试", "status": "pending"},
+                                {"content": "废弃旧思路", "status": "cancelled"},
+                            ]
+                        },
+                    )
+                ]
+            ),
+            MockTurn(content="第一轮详细分析记录。" * 60),
+            # 第 1 次手动压缩：摘要故意不提待办，验证 <active_todos> 由系统确定性注入
+            MockTurn(
+                content="## 目标\n完成重构\n\n## 已完成\n分析需求\n\n## 关键文件\n无\n\n## 待办\n无"
+            ),
+            # 第 2 轮：模型把剩余两项标为 completed，再给一段较长回复
+            MockTurn(
+                tool_calls=[
+                    ToolCall(
+                        id="call_todo_2",
+                        name="todo_write",
+                        arguments={
+                            "todos": [
+                                {"content": "实现功能", "status": "completed"},
+                                {"content": "补齐测试", "status": "completed"},
+                            ]
+                        },
+                    )
+                ]
+            ),
+            MockTurn(content="第二轮已完成全部任务并验证通过。" * 60),
+            # 第 2 次手动压缩：此时清单已全部完成，压缩后不应再出现 <active_todos>
+            MockTurn(
+                content="## 目标\n完成重构\n\n## 已完成\n全部完成\n\n## 关键文件\n无\n\n## 待办\n无"
+            ),
+        ]
+    )
+    loop = AgentLoop(
+        provider=provider,
+        store=store,
+        registry=ToolRegistry([TodoWriteTool()]),
+        gatekeeper=Gatekeeper(cfg.policy),
+        workspace=workspace,
+        config=cfg,
+    )
+
+    _ = [ev async for ev in loop.run_turn("开始多步任务")]
+    # system_prompt 绝不包含任务清单
+    before_msgs = project_messages(store.events)
+    assert "实现功能" not in before_msgs[0].content
+
+    # 第一次压缩：只保留未完成项（in_progress + pending），不保留 completed / cancelled
+    out1 = await loop.compact(manual=True)
+    assert out1.status == "compacted"
+    after_cmp1 = project_messages(store.events)
+    summary_msg_after_cmp1 = after_cmp1[1].content
+    assert "<active_todos>" in summary_msg_after_cmp1
+    assert "1. [~] 实现功能" in summary_msg_after_cmp1
+    assert "2. [ ] 补齐测试" in summary_msg_after_cmp1
+    assert "分析需求" not in summary_msg_after_cmp1.split("<active_todos>")[1]
+    assert "废弃旧思路" not in summary_msg_after_cmp1
+    assert "实现功能" not in after_cmp1[0].content
+
+    # resume 后投影结果完全一致
+    reopened = SessionStore.open(cfg.sessions_dir, store.session_id)
+    assert project_messages(reopened.events) == after_cmp1
+
+    # 第 2 轮更新清单后，压缩点摘要消息（messages[1]）必须字节级保持不变以维持 Prefix Cache
+    _ = [ev async for ev in loop.run_turn("继续完成剩余任务")]
+    after_turn2 = project_messages(store.events)
+    assert after_turn2[1].content == summary_msg_after_cmp1
+
+    # 第 2 次压缩后，所有任务均已完成，不再注入 <active_todos>
+    out2 = await loop.compact(manual=True)
+    assert out2.status == "compacted"
+    after_cmp2 = project_messages(store.events)
+    assert "<active_todos>" not in after_cmp2[1].content
 
 
 def test_layer_dependency_boundaries() -> None:

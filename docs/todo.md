@@ -137,7 +137,7 @@
 
   ![联网搜索工具 web_search 流程](images/web-search-flow.png)
 
-## [ ] 11. 计划复述工具（`todo_write`）
+## [x] 11. 计划复述工具（`todo_write`）
 
 - **需求描述**：
   - 让模型在多步任务中持续复述当前计划，减少长对话中的目标漂移，且不破坏 Prefix Cache。
@@ -145,6 +145,11 @@
   - 模型可以提交带状态（待办、进行中、已完成、已取消）的任务清单，结果中返回格式化后的清单；
   - 清单不写入 system prompt；
   - 上下文压缩后，未完成的清单仍然保留。
+- **实现说明**：
+  - `tools/todo.py`、`tools/__init__.py` & `cli.py`：新增无状态 `TodoWriteTool`（`risk_level = "read"`，Gatekeeper 默认自动放行），接收全量 `todos` 列表（每项含 `content` 与 `pending` / `in_progress` / `completed` / `cancelled` 四种状态，上限 `30` 条、单条上限 `200` 字符，支持传 `[]` 清空），返回带统计头与状态图标（`[ ]` / `[~]` / `[x]` / `[-]`）的格式化清单及 `metadata={"todos": [...]}`；已导出并注册到 `build_default_registry`。
+  - `core/loop.py` & `core/context.py`：`AgentLoop` 统一透传成功工具的 `metadata` 落库；`project_messages` 在存在 `CompactionEvent` 时从 `sequence <= compacted_through_sequence` 中提取最后一次成功 `todo_write` 的未完成项（`pending` / `in_progress`），紧跟 `<conversation_summary>` 附加 `<active_todos>` 块（不写入 `system_prompt`），由于仅依赖截止点前的不可变事件，压缩后每轮前缀字节级不变，`resume` 与多次压缩行为完全一致，且清单全部完成或清空后自动不再附加。
+
+  ![计划复述工具 todo_write 流程](images/todo-write-flow.png)
 
 ## [ ] 12. 全局与工作区规则加载（`AGENTS.md`）
 

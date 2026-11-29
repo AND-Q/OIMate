@@ -15,6 +15,7 @@ from oimate.tools import filesystem, shell
 from oimate.tools.base import ToolContext
 from oimate.tools.filesystem import MAX_LINE_CHARS, EditFileTool, ReadFileTool, WriteFileTool
 from oimate.tools.shell import ShellTool
+from oimate.tools.todo import MAX_TODO_CONTENT_CHARS, MAX_TODO_ITEMS, TodoWriteTool
 
 
 async def test_read_file_tool_slices_and_handles_errors(tmp_path: Path) -> None:
@@ -443,3 +444,68 @@ def test_doom_loop_detector_thresholds_and_reset_rules() -> None:
     )
     own_reset = detector.record(tool_name="read_file", arguments={"path": "m.txt"}, is_error=True)
     assert own_reset.action == "ok" and own_reset.count == 1
+
+
+async def test_todo_write_tool_formats_validates_clears_and_auto_allows(tmp_path: Path) -> None:
+    tool = TodoWriteTool()
+    ctx = ToolContext(workspace=tmp_path)
+
+    res = await tool.execute(
+        {
+            "todos": [
+                {"content": "Read existing code", "status": "completed"},
+                {"content": "Implement  todo_write\ntool", "status": "in_progress"},
+                {"content": "Write tests", "status": "pending"},
+                {"content": "Old approach", "status": "cancelled"},
+            ]
+        },
+        ctx,
+    )
+    assert not res.is_error
+    assert res.content.splitlines() == [
+        "# Todo List (1 completed, 1 in_progress, 1 pending, 1 cancelled)",
+        "1. [x] Read existing code",
+        "2. [~] Implement todo_write tool",
+        "3. [ ] Write tests",
+        "4. [-] Old approach",
+    ]
+    assert res.metadata == {
+        "todos": [
+            {"content": "Read existing code", "status": "completed"},
+            {"content": "Implement todo_write tool", "status": "in_progress"},
+            {"content": "Write tests", "status": "pending"},
+            {"content": "Old approach", "status": "cancelled"},
+        ]
+    }
+
+    # 空列表清空清单
+    cleared = await tool.execute({"todos": []}, ctx)
+    assert not cleared.is_error
+    assert cleared.content == "Todo list cleared (0 items)."
+    assert cleared.metadata == {"todos": []}
+
+    # 非法输入校验
+    assert (await tool.execute({"todos": "not-a-list"}, ctx)).is_error
+    assert (await tool.execute({"todos": ["not-a-dict"]}, ctx)).is_error
+    assert (await tool.execute({"todos": [{"content": "   ", "status": "pending"}]}, ctx)).is_error
+    assert (
+        await tool.execute(
+            {"todos": [{"content": "x" * (MAX_TODO_CONTENT_CHARS + 1), "status": "pending"}]},
+            ctx,
+        )
+    ).is_error
+    assert (await tool.execute({"todos": [{"content": "task", "status": "done"}]}, ctx)).is_error
+    too_many = [{"content": f"t{i}", "status": "pending"} for i in range(MAX_TODO_ITEMS + 1)]
+    assert (await tool.execute({"todos": too_many}, ctx)).is_error
+
+    # Gatekeeper 自动放行 todo_write
+    prompts: list[ApprovalRequest] = []
+
+    async def deny_all(req: ApprovalRequest) -> ApprovalResponse:
+        prompts.append(req)
+        return "deny"
+
+    gk = Gatekeeper(PolicyConfig(), approval_callback=deny_all)
+    decision = await gk.authorize(call_id="c1", tool=tool, arguments={"todos": []})
+    assert decision.permitted and decision.decision == "allow"
+    assert prompts == []

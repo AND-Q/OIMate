@@ -656,13 +656,13 @@ class AgentLoop:
             status = "error"
         duration_ms = int((time.monotonic() - t0) * 1000)
 
-        # 记录成功的文件读/写快照，随事件落库供写前校验与 resume 还原
+        # 透传成功工具的结构化元信息（如 read_file 快照、todo_write 清单）随事件落库
         result_metadata: dict[str, Any] | None = None
-        # 如果工具执行成功且状态为 "ok"，则记录文件读/写快照
         if not is_error and status == "ok":
-            if call.name == "read_file" and raw_metadata is not None:
+            if raw_metadata is not None:
                 result_metadata = raw_metadata
-                self._read_tracker.record_read(result_metadata)
+            if call.name == "read_file" and raw_metadata is not None:
+                self._read_tracker.record_read(raw_metadata)
             # 如果是写文件或编辑文件，记录写入的文件快照
             elif call.name in ("write_file", "edit_file"):
                 raw_path = call.arguments.get("path")

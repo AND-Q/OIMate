@@ -17,6 +17,7 @@ from oimate.session.events import (
     UserMessageEvent,
 )
 from oimate.tools.base import ToolRegistry
+from oimate.tools.todo import format_todo_lines
 
 DEFAULT_SYSTEM_PROMPT = (
     "You are OIMate, a personal agent running on the user's own computer. "
@@ -96,14 +97,61 @@ def _format_user_content(event: UserMessageEvent) -> str:
 
 COMPACTION_SUMMARY_HEADER = "以下是之前对话的摘要，仅供参考，请只回应摘要之后的消息："
 COMPACTION_SUMMARY_ACK = "已了解之前的对话摘要，请继续。"
+_UNFINISHED_TODO_STATUSES = frozenset({"pending", "in_progress"})
 
 
-def format_compaction_summary(summary: str) -> str:
-    """用固定声明和明确标签包裹压缩摘要，避免模型把摘要当成新的用户指令来回应"""
-    return (
+def extract_unfinished_todos(
+    events: list[SessionEvent],
+    *,
+    through_sequence: int,
+) -> list[dict[str, str]]:
+    """提取截止序号之前最后一次成功的 todo_write 中尚未完成的条目"""
+    latest_todos: list[object] | None = None
+    for ev in events:
+        if ev.sequence > through_sequence:
+            continue
+        if (
+            isinstance(ev, ToolResultEvent)
+            and ev.tool_name == "todo_write"
+            and ev.status == "ok"
+            and not ev.is_error
+            and isinstance(ev.metadata, dict)
+            and isinstance(ev.metadata.get("todos"), list)
+        ):
+            latest_todos = ev.metadata["todos"]
+
+    if not latest_todos:
+        return []
+
+    unfinished: list[dict[str, str]] = []
+    for item in latest_todos:
+        if not isinstance(item, dict):
+            continue
+        content = item.get("content")
+        status = item.get("status")
+        if (
+            isinstance(content, str)
+            and content.strip()
+            and isinstance(status, str)
+            and status in _UNFINISHED_TODO_STATUSES
+        ):
+            unfinished.append({"content": content.strip(), "status": status})
+    return unfinished
+
+
+def format_compaction_summary(
+    summary: str,
+    active_todos: list[dict[str, str]] | None = None,
+) -> str:
+    """用固定声明和明确标签包裹压缩摘要，若有未完成任务清单则一并附上"""
+    text = (
         f"{COMPACTION_SUMMARY_HEADER}\n\n"
         f"<conversation_summary>\n{summary}\n</conversation_summary>"
     )
+    if active_todos:
+        todo_lines = "\n".join(format_todo_lines(active_todos))
+        text += f"\n\n<active_todos>\n{todo_lines}\n</active_todos>"
+    return text
 
 
 def project_messages(events: list[SessionEvent]) -> list[Message]:
@@ -127,8 +175,13 @@ def project_messages(events: list[SessionEvent]) -> list[Message]:
     if last_compaction_idx is not None:
         comp = events[last_compaction_idx]
         assert isinstance(comp, CompactionEvent)
+        active_todos = extract_unfinished_todos(
+            events, through_sequence=comp.compacted_through_sequence
+        )
         messages.append(Message(role="system", content=comp.system_prompt))
-        messages.append(Message(role="user", content=format_compaction_summary(comp.summary)))
+        messages.append(
+            Message(role="user", content=format_compaction_summary(comp.summary, active_todos))
+        )
         messages.append(Message(role="assistant", content=COMPACTION_SUMMARY_ACK))
         # 全表按序号过滤：自动压缩保留下来的近期轮次序号在 CompactionEvent 之前，这样才不会被吞掉
         tail_events = [

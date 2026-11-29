@@ -20,6 +20,7 @@ from oimate.tools.base import ToolRegistry
 from oimate.tools.filesystem import EditFileTool, ReadFileTool, WriteFileTool
 from oimate.tools.search import GlobTool, GrepTool
 from oimate.tools.shell import ShellTool
+from oimate.tools.todo import TodoWriteTool
 from oimate.tools.web import WebFetchTool, WebSearchTool
 from oimate.ui.terminal import TerminalUI
 
@@ -43,6 +44,7 @@ def build_default_registry(config: Config | None = None) -> ToolRegistry:
             EditFileTool(),
             GlobTool(),
             GrepTool(),
+            TodoWriteTool(),
             WebFetchTool(),
             search_tool,
             ShellTool(),
