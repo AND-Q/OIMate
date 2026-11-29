@@ -17,7 +17,7 @@
 
   ![超长工具输出落盘与采集上限流程](images/spill-on-write-flow.jpg)
 
-## [ ] 2. 写前必读与防陈旧
+## [x] 2. 写前必读与防陈旧
 
 - **需求描述**：
   - 模型修改已有文件前，必须在本会话中读过该文件的最新内容，避免盲改或覆盖别人的修改。
@@ -26,6 +26,12 @@
   - 只有 `read_file` 的读取算“读过”，`shell` 和 `grep` 看到的内容不算；编辑时读过相关片段即可，不要求读完整个文件；
   - 整体覆写已有文件要求完整读过：一次读完，或在文件未变的前提下连续分页读到最后一行都算；只读了一部分或单行被截断时，提示改用局部编辑；
   - `resume` 后照样生效，关闭期间文件被改过也能识别。
+- **实现说明**：
+  - `tools/base.py`、`tools/filesystem.py` & `session/events.py`：`ToolResult` 与 `ToolResultEvent` 增加可选 `metadata` 字段（仅落 SQLite 供 L2 使用，不发给模型、不影响 Prefix Cache）；`ReadFileTool` 返回结果时附上 `path`、`mtime_ns`、`size`、起止行、总行数及是否单行截断标记。
+  - `policy/read_tracking.py`：新增 `FileReadTracker` 与 `snapshot_written_file`，仅记录 `read_file` / `write_file` / `edit_file` 成功后的文件版本快照；按 `(mtime_ns, size)` 识别外部改动，区分局部读取（允许 `edit_file`）与无单行截断的连续完整读取（允许 `write_file` 覆写），新建文件豁免；通过 `from_events()` 扫描历史 `ToolResultEvent` 在 `resume` 时无损还原状态。
+  - `core/loop.py`：`AgentLoop` 初始化时重建 `FileReadTracker`，在 `Gatekeeper` 审批前对 `write_file` / `edit_file` 执行 `check_write` 校验（不通过直接返回错误，不触发审批弹窗），工具执行成功后写入快照并同步更新 tracker。
+
+  ![写前必读与防陈旧流程](images/read-before-write-flow.png)
 
 ## [ ] 3. 静态前缀稳定性校验
 
@@ -67,7 +73,7 @@
   - 缺失的父目录自动创建；
   - 受写前必读和审批约束，新建文件不需要先读。
 - **实现说明**：
-  - `tools/filesystem.py`：新增 `WriteFileTool`（`risk_level = "write"`），支持新建或覆写 UTF-8 文本文件（含空文件），缺失的父目录通过 `mkdir(parents=True, exist_ok=True)` 自动创建，并拒绝目录及非普通文件目标；已通过 `cli.py::build_default_registry` 注册并受 `Gatekeeper` 审批约束（写前必读约束将在 #2 接入）。
+  - `tools/filesystem.py`：新增 `WriteFileTool`（`risk_level = "write"`），支持新建或覆写 UTF-8 文本文件（含空文件），缺失的父目录通过 `mkdir(parents=True, exist_ok=True)` 自动创建，并拒绝目录及非普通文件目标；已通过 `cli.py::build_default_registry` 注册，并受 `Gatekeeper` 审批与 #2 写前必读约束。
 
 ## [x] 7. 文件精确编辑工具（`edit_file`）
 
@@ -78,7 +84,7 @@
   - 没有匹配或匹配到多处时，报错且不改文件；
   - 受写前必读和审批约束。
 - **实现说明**：
-  - `tools/filesystem.py`：新增 `EditFileTool`（`risk_level = "write"`），按 `old_string` 精确替换，默认要求唯一匹配、支持 `replace_all=true` 全部替换；未匹配、多处匹配、空 `old_string`、无变化替换、二进制/非 UTF-8 文件及超 10 MB 文件均直接报错且不修改原文件，写回时使用 `write_bytes` 保留原换行风格；已通过 `cli.py::build_default_registry` 注册并受 `Gatekeeper` 审批约束（写前必读约束将在 #2 接入）。
+  - `tools/filesystem.py`：新增 `EditFileTool`（`risk_level = "write"`），按 `old_string` 精确替换，默认要求唯一匹配、支持 `replace_all=true` 全部替换；未匹配、多处匹配、空 `old_string`、无变化替换、二进制/非 UTF-8 文件及超 10 MB 文件均直接报错且不修改原文件，写回时使用 `write_bytes` 保留原换行风格；已通过 `cli.py::build_default_registry` 注册，并受 `Gatekeeper` 审批与 #2 写前必读约束。
 
 ## [ ] 8. 文件名搜索工具（`glob`）
 

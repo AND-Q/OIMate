@@ -26,6 +26,8 @@ class ToolResult:
     content: str
     is_error: bool = False
     status: ToolStatus = "ok"
+    # 可选结构化元信息（如文件读取快照），仅由 L2 消费与落库，不发给模型
+    metadata: dict[str, Any] | None = None
 
 
 class Tool(Protocol):

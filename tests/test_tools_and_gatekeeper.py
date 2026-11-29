@@ -9,6 +9,7 @@ import pytest
 
 from oimate.config import PolicyConfig
 from oimate.policy.gatekeeper import ApprovalRequest, ApprovalResponse, Gatekeeper
+from oimate.policy.read_tracking import FileReadTracker, snapshot_written_file
 from oimate.tools import filesystem, shell
 from oimate.tools.base import ToolContext
 from oimate.tools.filesystem import MAX_LINE_CHARS, EditFileTool, ReadFileTool, WriteFileTool
@@ -304,3 +305,81 @@ async def test_edit_file_replaces_uniquely_supports_replace_all_and_guards_error
         arguments={"path": "app.py", "old_string": "a", "new_string": "b"},
     )
     assert not decision.permitted and decision.decision == "ask_denied"
+
+
+async def test_file_read_tracker_rules_pagination_truncation_and_staleness(
+    tmp_path: Path,
+) -> None:
+    read_tool = ReadFileTool()
+    ctx = ToolContext(workspace=tmp_path)
+    tracker = FileReadTracker()
+
+    # 1) 新建文件不受写前必读限制
+    assert tracker.check_write("write_file", "new_file.txt", tmp_path) is None
+
+    # 2) 未读过的已有文件，edit_file 和 write_file 均被拒绝
+    doc = tmp_path / "doc.txt"
+    doc.write_text("line1\nline2\nline3\nline4\n", encoding="utf-8")
+    assert tracker.check_write("edit_file", "doc.txt", tmp_path) is not None
+    assert tracker.check_write("write_file", "doc.txt", tmp_path) is not None
+
+    # 3) 只读部分行（1-2）：允许 edit_file，但拒绝 write_file 整体覆写
+    r1 = await read_tool.execute({"path": "doc.txt", "start_line": 1, "end_line": 2}, ctx)
+    assert r1.metadata is not None
+    tracker.record_read(r1.metadata)
+    assert tracker.check_write("edit_file", "doc.txt", tmp_path) is None
+    partial_err = tracker.check_write("write_file", "doc.txt", tmp_path)
+    assert partial_err is not None and "partially read" in partial_err.lower()
+
+    # 4) 跳行读（直接读第 4 行）不算连续完整读过，仍拒绝 write_file
+    r_jump = await read_tool.execute({"path": "doc.txt", "start_line": 4, "end_line": 4}, ctx)
+    assert r_jump.metadata is not None
+    tracker.record_read(r_jump.metadata)
+    assert tracker.check_write("write_file", "doc.txt", tmp_path) is not None
+
+    # 5) 在文件未变的前提下连续分页补读 3-4 行后，允许 write_file
+    r2 = await read_tool.execute({"path": "doc.txt", "start_line": 3, "end_line": 4}, ctx)
+    assert r2.metadata is not None
+    tracker.record_read(r2.metadata)
+    assert tracker.check_write("write_file", "doc.txt", tmp_path) is None
+
+    # 6) 文件被外部修改后，防陈旧拦截 edit_file 与 write_file
+    doc.write_text("externally modified\n", encoding="utf-8")
+    stale_err = tracker.check_write("edit_file", "doc.txt", tmp_path)
+    assert stale_err is not None and "changed on disk" in stale_err.lower()
+    assert tracker.check_write("write_file", "doc.txt", tmp_path) is not None
+
+    # 7) 单行超长被截断的文件：即使读了全部行，也只允许 edit_file、拒绝 write_file
+    long_doc = tmp_path / "long.txt"
+    long_doc.write_text("X" * (MAX_LINE_CHARS + 50) + "\nend\n", encoding="utf-8")
+    r_long = await read_tool.execute({"path": "long.txt"}, ctx)
+    assert r_long.metadata is not None and r_long.metadata["line_truncated"] is True
+    tracker.record_read(r_long.metadata)
+    assert tracker.check_write("edit_file", "long.txt", tmp_path) is None
+    trunc_err = tracker.check_write("write_file", "long.txt", tmp_path)
+    assert trunc_err is not None and "edit_file" in trunc_err
+
+    # 用 edit_file 把超长行改短后，重新从第 1 行分页读完应清除旧截断标记并允许 write_file
+    edit_tool = EditFileTool()
+    edit_res = await edit_tool.execute(
+        {"path": "long.txt", "old_string": "X" * (MAX_LINE_CHARS + 50), "new_string": "short"},
+        ctx,
+    )
+    assert not edit_res.is_error
+    snap = snapshot_written_file("long.txt", tmp_path)
+    assert snap is not None
+    tracker.record_write(snap, full_write=False)
+    p1 = await read_tool.execute({"path": "long.txt", "start_line": 1, "end_line": 1}, ctx)
+    p2 = await read_tool.execute({"path": "long.txt", "start_line": 2, "end_line": 2}, ctx)
+    assert p1.metadata is not None and p2.metadata is not None
+    tracker.record_read(p1.metadata)
+    tracker.record_read(p2.metadata)
+    assert tracker.check_write("write_file", "long.txt", tmp_path) is None
+
+    # 8) 空文件一次 read_file 后允许 write_file
+    empty = tmp_path / "empty.txt"
+    empty.write_text("", encoding="utf-8")
+    r_empty = await read_tool.execute({"path": "empty.txt"}, ctx)
+    assert r_empty.metadata is not None
+    tracker.record_read(r_empty.metadata)
+    assert tracker.check_write("write_file", "empty.txt", tmp_path) is None

@@ -145,7 +145,18 @@ class ReadFileTool:
         lines = text.splitlines()
         total = len(lines)
         if total == 0:
-            return ToolResult(content=f"(empty file: {raw_path})")
+            return ToolResult(
+                content=f"(empty file: {raw_path})",
+                metadata={
+                    "path": str(target),
+                    "mtime_ns": st.st_mtime_ns, # 文件最后修改时间
+                    "size": st.st_size, # 文件大小
+                    "start_line": 0,
+                    "end_line": 0,
+                    "total_lines": 0,
+                    "line_truncated": False,
+                },
+            )
 
         start = start_line or 1
         end = min(end_line or total, total)
@@ -164,11 +175,13 @@ class ReadFileTool:
         used_chars = 0
         actual_end = start
         truncated = False
+        line_truncated = False
 
         for lineno in range(start, end + 1):
             raw_line = lines[lineno - 1]
             # 单行过长时截断并标注原始长度，避免撑爆输出限制
-            if len(raw_line) > MAX_LINE_CHARS: 
+            line_was_truncated = len(raw_line) > MAX_LINE_CHARS
+            if line_was_truncated:
                 display_line = (
                     f"{raw_line[:MAX_LINE_CHARS]}... "
                     f"[line truncated: {len(raw_line)} chars total]"
@@ -184,6 +197,8 @@ class ReadFileTool:
             numbered.append(formatted)
             used_chars += added
             actual_end = lineno
+            if line_was_truncated:
+                line_truncated = True
 
         # 顶部摘要行：标明文件路径、本次实际返回的起止行范围和总行数
         header = f"# {raw_path} (lines {start}-{actual_end} of {total})"
@@ -193,7 +208,18 @@ class ReadFileTool:
                 f"\n[Output truncated at char limit ({ctx.max_output_chars}). "
                 f'Continue with read_file(path="{raw_path}", start_line={actual_end + 1})]'
             )
-        return ToolResult(content=result_text)
+        return ToolResult(
+            content=result_text,
+            metadata={
+                "path": str(target),
+                "mtime_ns": st.st_mtime_ns,
+                "size": st.st_size,
+                "start_line": start,
+                "end_line": actual_end,
+                "total_lines": total,
+                "line_truncated": line_truncated,
+            },
+        )
 
 
 class WriteFileTool:

@@ -18,6 +18,7 @@ from oimate.core.context import (
     tool_specs_from_registry,
 )
 from oimate.policy.gatekeeper import Gatekeeper
+from oimate.policy.read_tracking import FileReadTracker, snapshot_written_file
 from oimate.providers.base import (
     ModelAdapter,
     ModelResponse,
@@ -148,6 +149,8 @@ class AgentLoop:
         self._base_system_prompt = system_prompt # 系统提示词，作为 LLM 的初始上下文
         # 生成工具规格列表，用于传递给 LLM，描述可用工具及其参数
         self._tool_specs = tool_specs_from_registry(registry)
+        # 追踪本会话已读/已写文件版本，新建会话为空，resume 时从历史事件重放还原
+        self._read_tracker = FileReadTracker.from_events(store.events)
 
     def ensure_started(self) -> SessionStartEvent:
         """如果是新会话，先写入第一条 session_start 事件记录元信息"""
@@ -368,6 +371,39 @@ class AgentLoop:
             )
         
         # 到这里，一定可以找到工具了
+        # 写前必读与防陈旧检查放在审批之前，避免未读或文件已变时先弹窗打扰用户
+        if call.name in ("write_file", "edit_file"):
+            raw_path = call.arguments.get("path")
+            # 如果是写文件或编辑文件，先检查这个文件是否已经被读过，且自上次读后没有被修改过
+            # 如果没有读过，或者读过后文件被修改过，就拒绝执行
+            if isinstance(raw_path, str) and raw_path.strip():
+                block_reason = self._read_tracker.check_write(
+                    call.name, raw_path, self.workspace
+                )
+                if block_reason is not None:
+                    ev = self.store.append(
+                        ToolResultEvent(
+                            sequence=self.store.next_sequence(),
+                            call_id=call.id,
+                            tool_name=call.name,
+                            content=block_reason,
+                            is_error=True,
+                            status="error",
+                            duration_ms=0,
+                        )
+                    )
+                    return _ToolStepOutcome(
+                        approval=None,
+                        finish=ToolFinishEvent(
+                            call_id=ev.call_id,
+                            tool_name=ev.tool_name,
+                            content=ev.content,
+                            is_error=True,
+                            status="error",
+                            duration_ms=0,
+                        ),
+                    )
+
         # 审批
         decision = await self.gatekeeper.authorize(
             call_id=call.id,
@@ -420,11 +456,13 @@ class AgentLoop:
 
         # 执行工具
         t0 = time.monotonic()
+        raw_metadata: dict[str, Any] | None = None
         try:
             res = await tool.execute(call.arguments, tool_ctx)
             content = res.content
             is_error = res.is_error
             status = res.status
+            raw_metadata = res.metadata
         except asyncio.CancelledError:
             raise
         except Exception as exc:
@@ -432,6 +470,24 @@ class AgentLoop:
             is_error = True
             status = "error"
         duration_ms = int((time.monotonic() - t0) * 1000)
+
+        # 记录成功的文件读/写快照，随事件落库供写前校验与 resume 还原
+        result_metadata: dict[str, Any] | None = None
+        # 如果工具执行成功且状态为 "ok"，则记录文件读/写快照
+        if not is_error and status == "ok":
+            if call.name == "read_file" and raw_metadata is not None:
+                result_metadata = raw_metadata
+                self._read_tracker.record_read(result_metadata)
+            # 如果是写文件或编辑文件，记录写入的文件快照
+            elif call.name in ("write_file", "edit_file"):
+                raw_path = call.arguments.get("path")
+                if isinstance(raw_path, str) and raw_path.strip():
+                    snap = snapshot_written_file(raw_path, self.workspace)
+                    if snap is not None:
+                        result_metadata = snap
+                        self._read_tracker.record_write(
+                            snap, full_write=(call.name == "write_file")
+                        )
 
         # 非 read_file 工具的超长输出在写入事件前落盘，上下文仅保留首尾片段与文件路径
         artifact_path: str | None = None
@@ -454,6 +510,7 @@ class AgentLoop:
                 status=status,
                 duration_ms=duration_ms,
                 artifact_path=artifact_path,
+                metadata=result_metadata,
             )
         )
         return _ToolStepOutcome(

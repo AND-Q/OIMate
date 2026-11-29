@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import ast
 import asyncio
+import os
 from pathlib import Path
 
 import pytest
@@ -16,7 +17,7 @@ from oimate.providers.base import TokenUsage, ToolCall
 from oimate.session.events import AssistantMessageEvent, SessionStartEvent, ToolResultEvent
 from oimate.session.store import SPILL_WRAP_WIDTH, SessionStore
 from oimate.tools.base import ToolContext, ToolRegistry
-from oimate.tools.filesystem import ReadFileTool
+from oimate.tools.filesystem import EditFileTool, ReadFileTool, WriteFileTool
 from oimate.tools.shell import ShellTool
 from tests.mock_provider import MockModelAdapter, MockTurn
 
@@ -293,6 +294,231 @@ async def test_agent_loop_spills_long_shell_output_and_skips_read_file(tmp_path:
     # 4) resume 后投影出的消息与原会话逐字节一致
     reopened = SessionStore.open(cfg.sessions_dir, store.session_id)
     assert project_messages(reopened.events) == project_messages(store.events)
+
+
+async def test_agent_loop_read_before_write_staleness_and_resume(tmp_path: Path) -> None:
+    workspace = tmp_path / "ws"
+    workspace.mkdir()
+    target = workspace / "target.txt"
+    target.write_text("alpha = 1\nbeta = 2\ngamma = 3\n", encoding="utf-8")
+
+    cfg = _make_config(tmp_path)
+    store = SessionStore.create(cfg.sessions_dir, session_id="20261129-130000-rbw01")
+    registry = ToolRegistry([ReadFileTool(), WriteFileTool(), EditFileTool(), ShellTool()])
+
+    approval_calls: list[str] = []
+
+    async def allow_once(req: ApprovalRequest) -> ApprovalResponse:
+        approval_calls.append(req.call_id)
+        return "once"
+
+    provider = MockModelAdapter(
+        [
+            # 1) 仅用 shell cat 看过文件，未调 read_file：edit_file 与 write_file 都应被拦截
+            MockTurn(
+                tool_calls=[
+                    ToolCall(id="c_cat", name="shell", arguments={"command": "cat target.txt"}),
+                    ToolCall(
+                        id="c_blind_edit",
+                        name="edit_file",
+                        arguments={
+                            "path": "target.txt",
+                            "old_string": "alpha = 1",
+                            "new_string": "alpha = 10",
+                        },
+                    ),
+                    ToolCall(
+                        id="c_blind_write",
+                        name="write_file",
+                        arguments={"path": "target.txt", "content": "replaced"},
+                    ),
+                    # 新建文件不受写前必读限制
+                    ToolCall(
+                        id="c_new_file",
+                        name="write_file",
+                        arguments={"path": "brand_new.txt", "content": "fresh"},
+                    ),
+                ]
+            ),
+            # 2) read_file 只读第 1-2 行：允许本会话连续两次 edit_file，但拒绝 write_file 整文件覆写
+            MockTurn(
+                tool_calls=[
+                    ToolCall(
+                        id="c_read_part",
+                        name="read_file",
+                        arguments={"path": "target.txt", "start_line": 1, "end_line": 2},
+                    ),
+                    ToolCall(
+                        id="c_edit_1",
+                        name="edit_file",
+                        arguments={
+                            "path": "target.txt",
+                            "old_string": "alpha = 1",
+                            "new_string": "alpha = 10",
+                        },
+                    ),
+                    ToolCall(
+                        id="c_edit_2",
+                        name="edit_file",
+                        arguments={
+                            "path": "target.txt",
+                            "old_string": "beta = 2",
+                            "new_string": "beta = 20",
+                        },
+                    ),
+                    ToolCall(
+                        id="c_write_partial",
+                        name="write_file",
+                        arguments={"path": "target.txt", "content": "overwrite"},
+                    ),
+                ]
+            ),
+            # 3) 完整读完后，允许 write_file 整文件覆写
+            MockTurn(
+                tool_calls=[
+                    ToolCall(id="c_read_full", name="read_file", arguments={"path": "target.txt"}),
+                    ToolCall(
+                        id="c_write_full",
+                        name="write_file",
+                        arguments={"path": "target.txt", "content": "v2_line1\nv2_line2\n"},
+                    ),
+                ]
+            ),
+            MockTurn(content="Session 1 done."),
+        ]
+    )
+
+    loop = AgentLoop(
+        provider=provider,
+        store=store,
+        registry=registry,
+        gatekeeper=Gatekeeper(cfg.policy, approval_callback=allow_once),
+        workspace=workspace,
+        config=cfg,
+    )
+    _ = [ev async for ev in loop.run_turn("Update target")]
+
+    results = {e.call_id: e for e in store.events if isinstance(e, ToolResultEvent)}
+    # shell 看过不算读过，盲改被拦且不触发审批弹窗
+    assert results["c_cat"].status == "ok"
+    assert results["c_blind_edit"].is_error and "not been read" in results["c_blind_edit"].content
+    assert results["c_blind_write"].is_error and "not been read" in results["c_blind_write"].content
+    assert "c_blind_edit" not in approval_calls
+    assert "c_blind_write" not in approval_calls
+
+    # 新建文件放行
+    assert not results["c_new_file"].is_error
+    assert (workspace / "brand_new.txt").read_text(encoding="utf-8") == "fresh"
+
+    # 局部读后连续 edit_file 不误拦，但 write_file 整文件覆写仍被拦且不弹窗
+    assert not results["c_edit_1"].is_error
+    assert not results["c_edit_2"].is_error
+    assert results["c_write_partial"].is_error
+    assert "c_write_partial" not in approval_calls
+
+    # 完整读完后 write_file 成功
+    assert not results["c_write_full"].is_error
+    assert target.read_text(encoding="utf-8") == "v2_line1\nv2_line2\n"
+
+    # 4) 模拟 oimate resume：关闭期间文件未变时可直接编辑；若被外部修改则防陈旧拦截
+    reopened = SessionStore.open(cfg.sessions_dir, store.session_id)
+    assert project_messages(reopened.events) == project_messages(store.events)
+
+    resume_approvals: list[str] = []
+
+    async def allow_resume(req: ApprovalRequest) -> ApprovalResponse:
+        resume_approvals.append(req.call_id)
+        return "once"
+
+    resumed_provider = MockModelAdapter(
+        [
+            MockTurn(
+                tool_calls=[
+                    ToolCall(
+                        id="c_resume_ok",
+                        name="edit_file",
+                        arguments={
+                            "path": "target.txt",
+                            "old_string": "v2_line1",
+                            "new_string": "v3_line1",
+                        },
+                    )
+                ]
+            ),
+            MockTurn(content="Resumed edit ok."),
+        ]
+    )
+    resumed_loop = AgentLoop(
+        provider=resumed_provider,
+        store=reopened,
+        registry=registry,
+        gatekeeper=Gatekeeper(cfg.policy, approval_callback=allow_resume),
+        workspace=workspace,
+        config=cfg,
+    )
+    _ = [ev async for ev in resumed_loop.run_turn("Edit after resume")]
+    assert target.read_text(encoding="utf-8") == "v3_line1\nv2_line2\n"
+
+    # 外部进程在关闭期间改写文件，再次 resume 必须识别并拒绝，重读后恢复可编辑
+    target.write_text("external_edit\nv2_line2\n", encoding="utf-8")
+    st = target.stat()
+    os.utime(target, ns=(st.st_atime_ns, st.st_mtime_ns + 1_000_000_000))
+
+    reopened2 = SessionStore.open(cfg.sessions_dir, store.session_id)
+    stale_approvals: list[str] = []
+
+    async def allow_stale(req: ApprovalRequest) -> ApprovalResponse:
+        stale_approvals.append(req.call_id)
+        return "once"
+
+    stale_provider = MockModelAdapter(
+        [
+            MockTurn(
+                tool_calls=[
+                    ToolCall(
+                        id="c_stale_edit",
+                        name="edit_file",
+                        arguments={
+                            "path": "target.txt",
+                            "old_string": "v2_line2",
+                            "new_string": "v3_line2",
+                        },
+                    )
+                ]
+            ),
+            MockTurn(
+                tool_calls=[
+                    ToolCall(id="c_reread", name="read_file", arguments={"path": "target.txt"}),
+                    ToolCall(
+                        id="c_after_reread",
+                        name="edit_file",
+                        arguments={
+                            "path": "target.txt",
+                            "old_string": "v2_line2",
+                            "new_string": "v3_line2",
+                        },
+                    ),
+                ]
+            ),
+            MockTurn(content="Recovered."),
+        ]
+    )
+    stale_loop = AgentLoop(
+        provider=stale_provider,
+        store=reopened2,
+        registry=registry,
+        gatekeeper=Gatekeeper(cfg.policy, approval_callback=allow_stale),
+        workspace=workspace,
+        config=cfg,
+    )
+    _ = [ev async for ev in stale_loop.run_turn("Edit after external change")]
+
+    results2 = {e.call_id: e for e in reopened2.events if isinstance(e, ToolResultEvent)}
+    assert results2["c_stale_edit"].is_error
+    assert "changed on disk" in results2["c_stale_edit"].content
+    assert "c_stale_edit" not in stale_approvals
+    assert not results2["c_after_reread"].is_error
+    assert target.read_text(encoding="utf-8") == "external_edit\nv3_line2\n"
 
 
 def test_layer_dependency_boundaries() -> None:

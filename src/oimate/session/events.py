@@ -6,7 +6,7 @@
 from __future__ import annotations
 
 from datetime import UTC, datetime
-from typing import Annotated, Literal
+from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, Field, TypeAdapter
 
@@ -90,6 +90,8 @@ class ToolResultEvent(_BaseEvent):
     duration_ms: int = 0
     # 超长工具输出落盘后的文件路径，未触发落盘时为 None
     artifact_path: str | None = None
+    # 可选结构化元信息（如文件读写快照），仅落库供 L2 重放状态，不发给模型
+    metadata: dict[str, Any] | None = None
 
 
 class CompactionEvent(_BaseEvent):
