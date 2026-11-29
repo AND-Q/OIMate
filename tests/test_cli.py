@@ -68,7 +68,7 @@ async def test_chat_command_starts_session_without_tools(run_cli) -> None:
 
 async def test_default_command_starts_agent_session_with_tools(run_cli) -> None:
     loop, start = await run_cli()
-    expected = ["edit_file", "read_file", "shell", "write_file"]
+    expected = ["edit_file", "glob", "read_file", "shell", "write_file"]
     assert loop.registry.names() == expected
     assert start.tool_names == expected
     assert start.system_prompt == DEFAULT_SYSTEM_PROMPT
@@ -81,7 +81,13 @@ async def test_resume_keeps_the_original_session_mode(run_cli) -> None:
 
     agent_loop, _ = await run_cli()
     resumed_agent, _ = await run_cli("resume", agent_loop.store.session_id)
-    assert resumed_agent.registry.names() == ["edit_file", "read_file", "shell", "write_file"]
+    assert resumed_agent.registry.names() == [
+        "edit_file",
+        "glob",
+        "read_file",
+        "shell",
+        "write_file",
+    ]
 
 
 def test_build_session_setup_rejects_unknown_tool() -> None:

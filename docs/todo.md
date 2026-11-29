@@ -85,13 +85,17 @@
 - **实现说明**：
   - `tools/filesystem.py`：新增 `EditFileTool`（`risk_level = "write"`），按 `old_string` 精确替换，默认要求唯一匹配、支持 `replace_all=true` 全部替换；未匹配、多处匹配、空 `old_string`、无变化替换、二进制/非 UTF-8 文件及超 10 MB 文件均直接报错且不修改原文件，写回时使用 `write_bytes` 保留原换行风格；已通过 `cli.py::build_default_registry` 注册，并受 `Gatekeeper` 审批与 #2 写前必读约束。
 
-## [ ] 7. 文件名搜索工具（`glob`）
+## [x] 7. 文件名搜索工具（`glob`）
 
 - **需求描述**：
   - 让模型按通配符快速列出目录结构，不必用 `shell` 拼 `find`。
 - **需要做到**：
   - 默认搜索工作区，也可以指定外部普通目录，默认跳过 `.git`、`node_modules` 等忽略目录，默认不跟随软链接；
   - 结果按路径排序且有数量上限，超出时告知总数。
+- **实现说明**：
+  - `tools/search.py`：新增 `GlobTool`（`risk_level = "read"`）以及可供后续 `grep` 复用的目录解析 `resolve_search_dir` 与默认忽略目录表 `DEFAULT_IGNORED_DIRS`；内置纯标准库 POSIX glob 编译（兼容 Python 3.12+ 的 `**` 零层目录匹配与单层 `{a,b}` 花括号展开）；通过 `asyncio.to_thread` + `os.walk(..., followlinks=False)` 原地剪枝忽略目录与软链接目录、跳过软链接文件并忽略无权限子目录；按路径字典序返回（工作区内展示相对工作区路径，工作区外展示绝对路径），默认返回上限 `200` 条（超出时告知总数）与扫描上限 `50,000` 条；已通过 `tools/__init__.py` 导出并在 `cli.py::build_default_registry` 注册。
+
+  ![文件名搜索工具 glob 流程](images/glob-flow.png)
 
 ## [ ] 8. 文件内容搜索工具（`grep`）
 
@@ -107,6 +111,7 @@
   - 抓取指定网页并提取纯文本正文，用于调研和资料阅读。
 - **需要做到**：
   - 只允许 `http` / `https`，有超时和响应大小上限；
+  - 默认需要审批；
   - 返回的网页内容标记为不可信内容，提醒模型只把它当数据，不当指令。
 
 ## [ ] 10. 联网搜索工具（`web_search`）
