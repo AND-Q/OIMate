@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import os
 import re
+import secrets
 import stat
 from dataclasses import dataclass
 from pathlib import Path
@@ -207,7 +208,7 @@ def _format_numbered_entries(entries: list[str]) -> str:
 def _atomic_write_text(path: Path, text: str) -> None:
     """通过同目录临时文件与 os.replace 原子写入记忆文件，防止中途中断破坏原文件"""
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp_path = path.with_name(f".{path.name}.tmp.{os.getpid()}")
+    tmp_path = path.with_name(f".{path.name}.tmp.{os.getpid()}.{secrets.token_hex(4)}")
     try:
         tmp_path.write_text(text, encoding="utf-8")
         os.replace(tmp_path, path)
