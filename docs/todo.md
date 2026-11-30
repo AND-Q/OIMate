@@ -166,7 +166,7 @@
 
   ![全局与工作区规则加载流程](images/rules-load-flow.png)
 
-## [ ] 13. 文件化长期记忆（`memory`）
+## [x] 13. 文件化长期记忆（`memory`）
 
 - **需求描述**：
   - 提供透明、可读、可 `grep` 的跨工作区长期记忆，让助理在每个会话里都记得用户的偏好和关键事实。
@@ -175,6 +175,12 @@
   - 会话开始时两份记忆全文放进上下文；会话中的写入只更新文件，下一次压缩或新会话才进入上下文；
   - 一个记忆工具负责新增、修改和删除条目；写满时拒绝新增并列出现有条目，提示模型合并，加载时从不截断；
   - 只记每个会话都用得上的短事实，操作流程写成 Skill，大段资料放在工作区文件；记忆写入需要用户确认。
+- **实现说明**：
+  - `tools/memory.py`：以标准 Markdown 列表（一行一条 `- <短事实>`）保存在 `<oimate_home>/memory/USER.md`（上限 `1,500` 字符）与 `MEMORY.md`（上限 `2,500` 字符）；`load_memory_snapshot()` 全文加载从不截断（仅跳过并告警非普通文件、断链、二进制、非 UTF-8 与 `> 1 MB` 异常文件）；`MemoryTool`（`risk_level="write"`）提供 `add` / `replace` / `remove`，按 `old_text` 唯一子串定位避免会话中途编号错位，写满时拒绝写入并列出全部现有条目提示合并精简（原文件已超限时仍允许 `remove` 及缩短总长的 `replace`），通过同目录临时文件 + `os.replace` 原子落盘，并在工具描述中明确长期记忆边界。
+  - `policy/gatekeeper.py`：将 `memory` 纳入 `_ALWAYS_CONFIRM_TOOLS`，每次写入均强制弹窗确认，忽略 `allow_tools` 与会话级免确认授权（即使输入 `a` 也仅本次放行），同时继续服从 `deny_tools`。
+  - `core/context.py`、`session/events.py`、`core/loop.py`、`cli.py` & `ui/terminal.py`：`oimate` 与 `oimate chat` 均在 `ensure_started()` 与 `compact()` 时读取记忆并冻结进 `<memory>` 块（无内容时不追加），会话中途写入不触碰 `system_prompt`、`resume` 零磁盘 IO 保持 Prefix Cache 稳定；`SessionStartEvent` / `CompactionEvent` 记录 `memory_summary`，启动面板新增 `Memory:` 用量展示。
+
+  ![文件化长期记忆 memory 流程](images/memory-flow.png)
 
 ## [ ] 14. Skills 索引、按需加载与沉淀（`load_skill` / `save_skill`）
 

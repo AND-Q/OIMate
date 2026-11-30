@@ -103,6 +103,10 @@ class TerminalUI:
         rules_label = (
             escape_markup(", ".join(rule_files)) if rule_files else "[dim]none[/dim]"
         )
+        memory_items = loop.active_memory_summary()
+        memory_label = (
+            escape_markup(", ".join(memory_items)) if memory_items else "[dim]none[/dim]"
+        )
         self.console.print(
             Panel(
                 f"[bold]OIMate[/bold]  ({mode_label})\n"
@@ -111,12 +115,13 @@ class TerminalUI:
                 f"Model:     [green]{loop.provider.model}[/green]\n"
                 f"Workspace: {escape_markup(str(loop.workspace))}\n"
                 f"Rules:     {rules_label}\n"
+                f"Memory:    {memory_label}\n"
                 f"Prefix:    [dim]{start_ev.prefix_hash}[/dim]\n"
                 f"Commands:  [dim]/help  /usage  /compact  /exit[/dim]",
                 border_style="blue",
             )
         )
-        for warning in loop.rule_warnings:
+        for warning in loop.context_warnings:
             self.console.print(f"[yellow]⚠ {escape_markup(warning)}[/yellow]")
 
         if resumed:

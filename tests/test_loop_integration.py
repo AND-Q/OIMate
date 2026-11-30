@@ -29,6 +29,7 @@ from oimate.session.events import (
 from oimate.session.store import SPILL_WRAP_WIDTH, SessionStore
 from oimate.tools.base import ToolContext, ToolRegistry
 from oimate.tools.filesystem import EditFileTool, ReadFileTool, WriteFileTool
+from oimate.tools.memory import MemoryTool
 from oimate.tools.shell import ShellTool
 from oimate.tools.todo import TodoWriteTool
 from tests.mock_provider import MockModelAdapter, MockTurn
@@ -1008,6 +1009,101 @@ async def test_rules_frozen_mid_session_preserved_on_resume_and_reloaded_on_comp
     sys_turn4 = provider2.recorded_requests[-1].messages[0].content
     assert "WORKSPACE_RULE_V2" in sys_turn4
     assert "GLOBAL_RULE_V1" in sys_turn4
+
+
+async def test_memory_lifecycle_frozen_mid_session_and_reloaded_on_compact(
+    tmp_path: Path,
+) -> None:
+    """长期记忆在启动时全文冻结，会话中 memory 工具仅写盘不改前缀，压缩后进入新上下文"""
+    workspace = tmp_path / "ws"
+    workspace.mkdir()
+    cfg = _make_config(tmp_path)
+    cfg.memory_dir.mkdir(parents=True, exist_ok=True)
+    (cfg.memory_dir / "USER.md").write_text("- User prefers Chinese.\n", encoding="utf-8")
+
+    store = SessionStore.create(cfg.sessions_dir, session_id="memory-lifecycle")
+    memory_tool = MemoryTool(memory_dir=cfg.memory_dir)
+
+    async def allow_once(_req: ApprovalRequest) -> ApprovalResponse:
+        return "once"
+
+    provider = MockModelAdapter(
+        [
+            MockTurn(
+                tool_calls=[
+                    ToolCall(
+                        id="m1",
+                        name="memory",
+                        arguments={
+                            "action": "add",
+                            "target": "memory",
+                            "content": "Repo uses uv and pytest for testing.",
+                        },
+                    )
+                ]
+            ),
+            MockTurn(content="已经把测试约定写入长期记忆，并附上一段较长的说明以便后续压缩" * 15),
+        ]
+    )
+    loop = AgentLoop(
+        provider=provider,
+        store=store,
+        registry=ToolRegistry([memory_tool]),
+        gatekeeper=Gatekeeper(cfg.policy, approval_callback=allow_once),
+        workspace=workspace,
+        config=cfg,
+    )
+
+    _ = [ev async for ev in loop.run_turn("记住我们用 uv 和 pytest")]
+    start_ev = store.events[0]
+    assert isinstance(start_ev, SessionStartEvent)
+    assert start_ev.memory_summary == ["USER.md (23/1,500)"]
+    assert loop.active_memory_summary() == ["USER.md (23/1,500)"]
+
+    # 同轮写入 MEMORY.md 后，磁盘文件已更新，但模型第 2 步看到的 system_prompt 与 prefix_hash 不变
+    assert "Repo uses uv and pytest for testing." in (cfg.memory_dir / "MEMORY.md").read_text(
+        encoding="utf-8"
+    )
+    sys_step1 = provider.recorded_requests[0].messages[0].content
+    sys_step2 = provider.recorded_requests[1].messages[0].content
+    assert "User prefers Chinese." in sys_step1
+    assert "Repo uses uv and pytest" not in sys_step1
+    assert sys_step2 == sys_step1
+
+    # resume 后不重新读盘，沿用启动时冻结的记忆摘要与系统提示词
+    reopened = SessionStore.open(cfg.sessions_dir, store.session_id)
+    provider2 = MockModelAdapter(
+        [
+            MockTurn(content="第二轮普通回复内容，继续保持较长上下文用于压缩" * 12),
+            MockTurn(content="## 摘要\n- 已记录测试约定"),
+            MockTurn(content="第三轮已看到新记忆"),
+        ]
+    )
+    loop2 = AgentLoop(
+        provider=provider2,
+        store=reopened,
+        registry=ToolRegistry([memory_tool]),
+        gatekeeper=Gatekeeper(cfg.policy, approval_callback=allow_once),
+        workspace=workspace,
+        config=cfg,
+    )
+    assert loop2.active_memory_summary() == ["USER.md (23/1,500)"]
+    _ = [ev async for ev in loop2.run_turn("继续")]
+    assert provider2.recorded_requests[0].messages[0].content == sys_step1
+
+    # 压缩后重新读取磁盘，新写入的 MEMORY.md 进入 CompactionEvent 与下一轮 system_prompt
+    outcome = await loop2.compact(manual=True)
+    assert outcome.status == "compacted"
+    comp_ev = [ev for ev in reopened.events if isinstance(ev, CompactionEvent)][-1]
+    assert "Repo uses uv and pytest for testing." in comp_ev.system_prompt
+    assert comp_ev.prefix_hash != start_ev.prefix_hash
+    assert len(comp_ev.memory_summary) == 2
+    assert loop2.active_memory_summary() == comp_ev.memory_summary
+
+    _ = [ev async for ev in loop2.run_turn("现在记得测试约定了吗")]
+    assert "Repo uses uv and pytest for testing." in (
+        provider2.recorded_requests[-1].messages[0].content
+    )
 
 
 def test_layer_dependency_boundaries() -> None:

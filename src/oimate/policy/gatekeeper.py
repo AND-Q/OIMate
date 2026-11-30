@@ -54,6 +54,10 @@ DEFAULT_DENY_SHELL_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
 )
 
 
+# 无论白名单或会话授权如何设置，每次调用都必须人工确认的持久化高敏感工具
+_ALWAYS_CONFIRM_TOOLS: frozenset[str] = frozenset({"memory"})
+
+
 class Gatekeeper:
     """按策略判断工具是否可执行，并在当前进程内存中记录“本会话总是允许”的工具"""
 
@@ -102,32 +106,34 @@ class Gatekeeper:
                 if blocked:
                     return ApprovalDecision(decision="deny", reason=blocked, scope="rule")
 
-        # 3. 命中配置白名单，或属于只读/联网读取工具，直接自动放行
-        if tool.name in self._policy.allow_tools:
-            return ApprovalDecision(
-                decision="allow",
-                reason=f"Tool '{tool.name}' is allowed by policy.",
-                scope="rule",
-            )
-        if tool.risk_level in ("read", "network"):
-            reason = (
-                "Read-only tool allowed by default."
-                if tool.risk_level == "read"
-                else "Network tool allowed by default."
-            )
-            return ApprovalDecision(
-                decision="allow",
-                reason=reason,
-                scope="rule",
-            )
+        # 3. 非强制确认工具：命中配置白名单，或属于只读/联网读取工具，直接自动放行
+        always_confirm = tool.name in _ALWAYS_CONFIRM_TOOLS
+        if not always_confirm:
+            if tool.name in self._policy.allow_tools:
+                return ApprovalDecision(
+                    decision="allow",
+                    reason=f"Tool '{tool.name}' is allowed by policy.",
+                    scope="rule",
+                )
+            if tool.risk_level in ("read", "network"):
+                reason = (
+                    "Read-only tool allowed by default."
+                    if tool.risk_level == "read"
+                    else "Network tool allowed by default."
+                )
+                return ApprovalDecision(
+                    decision="allow",
+                    reason=reason,
+                    scope="rule",
+                )
 
-        # 4. 命中当前进程的会话级授权；刻意不写磁盘，resume 恢复会话后需要重新确认
-        if tool.name in self._session_allowed:
-            return ApprovalDecision(
-                decision="allow",
-                reason=f"Tool '{tool.name}' approved for current session.",
-                scope="session",
-            )
+            # 4. 命中当前进程的会话级授权；刻意不写磁盘，resume 恢复会话后需要重新确认
+            if tool.name in self._session_allowed:
+                return ApprovalDecision(
+                    decision="allow",
+                    reason=f"Tool '{tool.name}' approved for current session.",
+                    scope="session",
+                )
 
         # 5. 其余情况调用回调弹窗询问用户；未配置回调时默认拒绝，避免误放行
         if self._approval_callback is None:
@@ -140,14 +146,25 @@ class Gatekeeper:
                 scope="once",
             )
 
+        reason = (
+            f"Tool '{tool.name}' writes persistent memory and always requires confirmation."
+            if always_confirm
+            else f"Tool '{tool.name}' (risk={tool.risk_level}) requires confirmation."
+        )
         req = ApprovalRequest(
             call_id=call_id,
             tool_name=tool.name,
             arguments=arguments,
-            reason=f"Tool '{tool.name}' (risk={tool.risk_level}) requires confirmation.",
+            reason=reason,
         )
         reply = await self._approval_callback(req)
         if reply == "session":
+            if always_confirm:
+                return ApprovalDecision(
+                    decision="ask_approved",
+                    reason="Approved once by user (memory writes always require confirmation).",
+                    scope="once",
+                )
             self._session_allowed.add(tool.name)
             return ApprovalDecision(
                 decision="ask_approved",

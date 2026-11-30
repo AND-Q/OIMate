@@ -166,4 +166,52 @@ async def test_terminal_displays_loaded_rules_and_truncation_warnings(tmp_path: 
     assert "Rule file truncated:" not in resumed_text
 
 
+async def test_terminal_displays_loaded_memory_summary_and_resume(tmp_path: Path) -> None:
+    """启动面板展示 Memory 用量摘要，resume 如实展示日志中冻结的记忆摘要"""
+    workspace = tmp_path / "ws"
+    workspace.mkdir()
+    cfg = Config(oimate_home=tmp_path / ".oimate")
+    cfg.memory_dir.mkdir(parents=True, exist_ok=True)
+    user_mem = cfg.memory_dir / "USER.md"
+    user_mem.write_text("- Prefers concise replies.\n", encoding="utf-8")
+
+    store = SessionStore.create(cfg.sessions_dir, session_id="memory-banner")
+    output = io.StringIO()
+    with create_pipe_input() as pipe, create_app_session(input=pipe, output=DummyOutput()):
+        ui = TerminalUI(console=Console(file=output, color_system=None, width=240))
+        loop = AgentLoop(
+            provider=MockModelAdapter([]),
+            store=store,
+            registry=ToolRegistry([]),
+            gatekeeper=Gatekeeper(cfg.policy),
+            workspace=workspace,
+            config=cfg,
+        )
+        pipe.send_text("/exit\r")
+        await ui.run(loop)
+
+    rendered = output.getvalue()
+    assert "Memory:" in rendered
+    assert "USER.md (26/1,500)" in rendered
+
+    # 删除磁盘记忆后 resume，启动面板仍展示会话冻结时的摘要
+    user_mem.unlink()
+    reopened = SessionStore.open(cfg.sessions_dir, store.session_id)
+    output_resume = io.StringIO()
+    with create_pipe_input() as pipe, create_app_session(input=pipe, output=DummyOutput()):
+        ui_resume = TerminalUI(console=Console(file=output_resume, color_system=None, width=240))
+        loop_resume = AgentLoop(
+            provider=MockModelAdapter([]),
+            store=reopened,
+            registry=ToolRegistry([]),
+            gatekeeper=Gatekeeper(cfg.policy),
+            workspace=workspace,
+            config=cfg,
+        )
+        pipe.send_text("/exit\r")
+        await ui_resume.run(loop_resume, resumed=True)
+
+    assert "USER.md (26/1,500)" in output_resume.getvalue()
+
+
 

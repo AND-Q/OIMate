@@ -18,6 +18,7 @@ from oimate.session.events import SessionStartEvent
 from oimate.session.store import SessionStore, list_sessions
 from oimate.tools.base import ToolRegistry
 from oimate.tools.filesystem import EditFileTool, ReadFileTool, WriteFileTool
+from oimate.tools.memory import MemoryTool
 from oimate.tools.search import GlobTool, GrepTool
 from oimate.tools.shell import ShellTool
 from oimate.tools.todo import TodoWriteTool
@@ -37,6 +38,7 @@ def build_default_registry(config: Config | None = None) -> ToolRegistry:
         if config is not None
         else WebSearchTool()
     )
+    memory_tool = MemoryTool(memory_dir=config.memory_dir if config is not None else None)
     return ToolRegistry(
         [
             ReadFileTool(),
@@ -44,6 +46,7 @@ def build_default_registry(config: Config | None = None) -> ToolRegistry:
             EditFileTool(),
             GlobTool(),
             GrepTool(),
+            memory_tool,
             TodoWriteTool(),
             WebFetchTool(),
             search_tool,

@@ -47,6 +47,7 @@ from oimate.session.events import (
 )
 from oimate.session.store import SessionStore
 from oimate.tools.base import RiskLevel, ToolContext, ToolRegistry, ToolStatus
+from oimate.tools.memory import MemorySnapshot, load_memory_snapshot
 
 
 # Harness 事件类
@@ -184,13 +185,13 @@ class AgentLoop:
         self._tool_specs = tool_specs_from_registry(registry)
         # 追踪本会话已读/已写文件版本，新建会话为空，resume 时从历史事件重放还原
         self._read_tracker = FileReadTracker.from_events(store.events)
-        # 记录最近一次从磁盘加载规则（新会话启动或压缩重载）产生的告警，供 UI 提示
-        self._last_rule_warnings: tuple[str, ...] = ()
+        # 记录最近一次从磁盘加载规则或记忆（新会话启动或压缩重载）产生的告警，供 UI 提示
+        self._last_context_warnings: tuple[str, ...] = ()
 
     @property
-    def rule_warnings(self) -> tuple[str, ...]:
-        """返回最近一次规则加载产生的截断或读取跳过告警"""
-        return self._last_rule_warnings
+    def context_warnings(self) -> tuple[str, ...]:
+        """返回最近一次加载规则或记忆产生的截断/读取跳过告警"""
+        return self._last_context_warnings
 
     def active_rule_files(self) -> list[str]:
         """返回当前会话实际生效并冻结的规则文件路径列表（优先取最新压缩点）"""
@@ -201,26 +202,40 @@ class AgentLoop:
                 return list(ev.rule_files)
         return []
 
-    def _build_system_prompt(self) -> tuple[str, RulesLoadResult]:
-        """从磁盘读取全局与工作区 AGENTS.md，与基础系统提示词拼装成完整提示词"""
+    def active_memory_summary(self) -> list[str]:
+        """返回当前会话实际生效并冻结的长期记忆摘要列表（优先取最新压缩点）"""
+        for ev in reversed(self.store.events):
+            if isinstance(ev, CompactionEvent):
+                return list(ev.memory_summary)
+            if isinstance(ev, SessionStartEvent):
+                return list(ev.memory_summary)
+        return []
+
+    def _build_system_prompt(self) -> tuple[str, RulesLoadResult, MemorySnapshot]:
+        """从磁盘读取全局/工作区规则与长期记忆，与基础系统提示词拼装成完整提示词"""
         rules_result = load_rules(
             oimate_home=self.config.oimate_home,
             workspace=self.workspace,
         )
-        system_prompt = compose_system_prompt(self._base_system_prompt, rules_result)
-        return system_prompt, rules_result
+        memory_snapshot = load_memory_snapshot(self.config.memory_dir)
+        system_prompt = compose_system_prompt(
+            self._base_system_prompt,
+            rules_result,
+            memory_snapshot,
+        )
+        return system_prompt, rules_result, memory_snapshot
 
     def ensure_started(self) -> SessionStartEvent:
-        """如果是新会话，先读取规则并写入第一条 session_start 事件冻结元信息"""
+        """如果是新会话，先读取规则与长期记忆并写入第一条 session_start 事件冻结元信息"""
         existing = self.store.events
-        # 如果已经有 session_start 事件，直接返回第一条（resume 不重新读磁盘规则）
+        # 如果已经有 session_start 事件，直接返回第一条（resume 不重新读磁盘）
         if existing:
             first = existing[0]
             assert isinstance(first, SessionStartEvent)
             return first
 
-        system_prompt, rules_result = self._build_system_prompt()
-        self._last_rule_warnings = rules_result.warnings
+        system_prompt, rules_result, memory_snapshot = self._build_system_prompt()
+        self._last_context_warnings = (*rules_result.warnings, *memory_snapshot.warnings)
         prefix_hash = compute_prefix_hash(system_prompt, self._tool_specs)
         event = SessionStartEvent(
             sequence=self.store.next_sequence(),
@@ -231,6 +246,7 @@ class AgentLoop:
             prefix_hash=prefix_hash,
             tool_names=self.registry.names(),
             rule_files=rules_result.rule_files,
+            memory_summary=memory_snapshot.summary_items,
         )
         self.store.append(event)
 
@@ -308,8 +324,9 @@ class AgentLoop:
                 tokens_before,
             )
 
-        # 压缩时重新读取磁盘上的全局与工作区 AGENTS.md，冻结为新的压缩点系统提示词
-        system_prompt, rules_result = self._build_system_prompt()
+        # 压缩时重新读取磁盘上的规则与长期记忆，冻结为新的压缩点系统提示词
+        system_prompt, rules_result, memory_snapshot = self._build_system_prompt()
+        combined_warnings = (*rules_result.warnings, *memory_snapshot.warnings)
         prefix_hash = compute_prefix_hash(system_prompt, self._tool_specs)
         candidate = CompactionEvent(
             sequence=self.store.next_sequence(),
@@ -318,6 +335,7 @@ class AgentLoop:
             system_prompt=system_prompt,
             prefix_hash=prefix_hash,
             rule_files=rules_result.rule_files,
+            memory_summary=memory_snapshot.summary_items,
             tokens_before=tokens_before,
             tokens_after=0,
         )
@@ -333,12 +351,12 @@ class AgentLoop:
             )
 
         self.store.append(candidate.model_copy(update={"tokens_after": tokens_after}))
-        self._last_rule_warnings = rules_result.warnings
+        self._last_context_warnings = combined_warnings
         return CompactionOutcome(
             status="compacted",
             tokens_before=tokens_before,
             tokens_after=tokens_after,
-            warnings=rules_result.warnings,
+            warnings=combined_warnings,
         )
 
     async def run_turn(self, user_text: str) -> AsyncIterator[HarnessEvent]:

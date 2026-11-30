@@ -18,6 +18,7 @@ from oimate.session.events import (
     UserMessageEvent,
 )
 from oimate.tools.base import ToolRegistry
+from oimate.tools.memory import MemorySnapshot, format_memory_block
 from oimate.tools.todo import format_todo_lines
 
 DEFAULT_SYSTEM_PROMPT = (
@@ -61,12 +62,21 @@ CHAT_SYSTEM_PROMPT = (
 )
 
 
-def compose_system_prompt(base_prompt: str, rules_result: RulesLoadResult) -> str:
-    """将基础系统提示词与已加载的规则块拼装成最终 system_prompt，无有效规则时原样返回"""
+def compose_system_prompt(
+    base_prompt: str,
+    rules_result: RulesLoadResult,
+    memory_snapshot: MemorySnapshot | None = None,
+) -> str:
+    """将基础系统提示词、规则块与长期记忆块拼装成最终 system_prompt，均为空时原样返回"""
+    parts = [base_prompt]
     rules_block = format_rules_block(rules_result.rules)
-    if not rules_block:
-        return base_prompt
-    return f"{base_prompt}\n\n{rules_block}"
+    if rules_block:
+        parts.append(rules_block)
+    if memory_snapshot is not None:
+        memory_block = format_memory_block(memory_snapshot)
+        if memory_block:
+            parts.append(memory_block)
+    return "\n\n".join(parts)
 
 
 def tool_specs_from_registry(registry: ToolRegistry) -> list[ToolSpec]:

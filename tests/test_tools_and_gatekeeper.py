@@ -14,6 +14,7 @@ from oimate.policy.read_tracking import FileReadTracker, snapshot_written_file
 from oimate.tools import filesystem, shell
 from oimate.tools.base import ToolContext
 from oimate.tools.filesystem import MAX_LINE_CHARS, EditFileTool, ReadFileTool, WriteFileTool
+from oimate.tools.memory import MemoryTool
 from oimate.tools.shell import ShellTool
 from oimate.tools.todo import MAX_TODO_CONTENT_CHARS, MAX_TODO_ITEMS, TodoWriteTool
 
@@ -509,3 +510,39 @@ async def test_todo_write_tool_formats_validates_clears_and_auto_allows(tmp_path
     decision = await gk.authorize(call_id="c1", tool=tool, arguments={"todos": []})
     assert decision.permitted and decision.decision == "allow"
     assert prompts == []
+
+
+async def test_gatekeeper_always_confirms_memory_writes(tmp_path: Path) -> None:
+    """memory 工具每次写入必须弹窗确认，不受 allow_tools 与会话级授权（a）豁免"""
+    tool = MemoryTool(memory_dir=tmp_path / "memory")
+    prompts: list[ApprovalRequest] = []
+
+    async def approve_session(req: ApprovalRequest) -> ApprovalResponse:
+        prompts.append(req)
+        return "session"
+
+    # 即便配置了 allow_tools=["memory"]，且首次返回 "session"，第二次仍必须再次弹窗
+    gk = Gatekeeper(PolicyConfig(allow_tools=["memory"]), approval_callback=approve_session)
+    d1 = await gk.authorize(
+        call_id="m1",
+        tool=tool,
+        arguments={"action": "add", "target": "user", "content": "fact 1"},
+    )
+    d2 = await gk.authorize(
+        call_id="m2",
+        tool=tool,
+        arguments={"action": "add", "target": "user", "content": "fact 2"},
+    )
+    assert d1.permitted and d1.decision == "ask_approved" and d1.scope == "once"
+    assert d2.permitted and d2.decision == "ask_approved" and d2.scope == "once"
+    assert len(prompts) == 2
+
+    # 配置 deny_tools=["memory"] 时直接拒绝，不弹窗
+    gk_denied = Gatekeeper(PolicyConfig(deny_tools=["memory"]), approval_callback=approve_session)
+    d3 = await gk_denied.authorize(
+        call_id="m3",
+        tool=tool,
+        arguments={"action": "add", "target": "user", "content": "fact 3"},
+    )
+    assert not d3.permitted and d3.decision == "deny"
+    assert len(prompts) == 2

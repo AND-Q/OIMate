@@ -42,6 +42,8 @@ class SessionStartEvent(_BaseEvent):
     tool_names: list[str] = Field(default_factory=list)
     # 会话启动时已加载并冻结的规则文件路径列表，供恢复与回放展示
     rule_files: list[str] = Field(default_factory=list)
+    # 会话启动时已加载并冻结的长期记忆摘要列表（如 USER.md (120/1,500)）
+    memory_summary: list[str] = Field(default_factory=list)
 
 
 class UserMessageEvent(_BaseEvent):
@@ -107,6 +109,8 @@ class CompactionEvent(_BaseEvent):
     prefix_hash: str
     # 本次压缩重新加载并冻结的规则文件路径列表
     rule_files: list[str] = Field(default_factory=list)
+    # 本次压缩重新加载并冻结的长期记忆摘要列表
+    memory_summary: list[str] = Field(default_factory=list)
     tokens_before: int = 0
     tokens_after: int = 0
 
