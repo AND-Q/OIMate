@@ -152,6 +152,7 @@ def test_common_flags_after_subcommand_or_without_one(
         ["--workspace", "/tmp", "resume"],
         ["--model", "x", "sessions"],
         ["--model", "x", "trace"],
+        ["--model", "x", "eval"],
     ],
 )
 def test_common_flags_before_subcommand_are_rejected(
@@ -430,3 +431,33 @@ async def test_trace_command_defaults_to_latest_and_renders_timeline_and_usage(
     # 5) 不存在的 session_id 抛出 FileNotFoundError（由 main 捕获报错）
     with pytest.raises(FileNotFoundError):
         await cli._run_async(cli.parse_args(["trace", "no-such-session"]))
+
+
+def test_eval_cli_argument_validation() -> None:
+    args = cli.parse_args(
+        [
+            "eval",
+            "--tasks",
+            "file_organize,memory_write",
+            "--runs",
+            "3",
+            "--input-price",
+            "0.5",
+            "--output-price",
+            "1.5",
+        ]
+    )
+    assert args.command == "eval"
+    assert args.tasks == "file_organize,memory_write"
+    assert args.runs == 3
+    assert args.input_price == 0.5
+    assert args.output_price == 1.5
+
+    for bad_argv in (
+        ["eval", "--runs", "0"],
+        ["eval", "--tasks", "unknown_task"],
+        ["eval", "--input-price", "-1"],
+    ):
+        with pytest.raises(SystemExit) as exc_info:
+            cli.parse_args(bad_argv)
+        assert exc_info.value.code == 2

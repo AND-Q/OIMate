@@ -6,6 +6,7 @@ import asyncio
 import contextlib
 import json
 from datetime import datetime
+from typing import TYPE_CHECKING
 
 from prompt_toolkit import PromptSession
 from prompt_toolkit.history import InMemoryHistory
@@ -40,6 +41,9 @@ from oimate.session.events import (
     UserMessageEvent,
 )
 from oimate.session.store import SessionSummary
+
+if TYPE_CHECKING:
+    from oimate.eval import EvalSuiteReport
 
 
 def _format_local_timestamp(raw_iso: str) -> str:
@@ -275,6 +279,70 @@ def render_session_trace(console: Console, events: list[SessionEvent]) -> None:
             f"(cache hit rate: {hit_pct:.1f}%)",
             title="Summary",
             border_style="cyan",
+        )
+    )
+
+
+def _format_cost(cost_usd: float | None) -> str:
+    """将估算美元费用格式化为简短文本，未知单价时返回 N/A"""
+    if cost_usd is None:
+        return "N/A"
+    return f"${cost_usd:.4f}"
+
+
+def render_eval_report(console: Console, report: EvalSuiteReport) -> None:
+    """以明细表与汇总面板展示 oimate eval 评测结果"""
+    table = Table(show_header=True, header_style="bold")
+    table.add_column("Task", style="cyan", no_wrap=True)
+    table.add_column("Pass", justify="right", no_wrap=True)
+    table.add_column("Avg Steps", justify="right", no_wrap=True)
+    table.add_column("Prompt", justify="right", no_wrap=True)
+    table.add_column("Cache Hit", justify="right", no_wrap=True)
+    table.add_column("Output", justify="right", no_wrap=True)
+    table.add_column("Est. Cost", justify="right", no_wrap=True)
+    table.add_column("Notes")
+
+    for summary in report.task_summaries:
+        pass_style = "green" if summary.passed_count == summary.total_count else "red"
+        pass_text = f"[{pass_style}]{summary.passed_count}/{summary.total_count}[/{pass_style}]"
+        notes = "; ".join(summary.failure_notes) if summary.failure_notes else "ok"
+        table.add_row(
+            escape_markup(summary.task_name),
+            pass_text,
+            f"{summary.avg_steps:.1f}",
+            f"{summary.usage.prompt_tokens:,}",
+            f"{summary.usage.cache_hit_rate * 100.0:.1f}%",
+            f"{summary.usage.output_tokens:,}",
+            _format_cost(summary.cost_usd),
+            escape_markup(_single_line_preview(notes, 100)),
+        )
+
+    console.print()
+    console.print(table)
+
+    pass_pct = (report.total_passed / report.total_runs * 100.0) if report.total_runs > 0 else 0.0
+    hit_pct = report.total_usage.cache_hit_rate * 100.0
+    cost_line = (
+        f"${report.total_cost_usd:.4f}"
+        if report.total_cost_usd is not None
+        else "N/A (pass --input-price/--output-price to estimate)"
+    )
+    border = "green" if report.all_passed else "red"
+    console.print(
+        Panel(
+            f"Model:       [green]{escape_markup(report.model)}[/green]   "
+            f"Runs/task: {report.runs_per_task}\n"
+            f"Pass rate:   {report.total_passed}/{report.total_runs} ({pass_pct:.1f}%)   "
+            f"Avg steps: {report.avg_steps:.1f}\n"
+            f"Tokens:      uncached_in={report.total_usage.uncached_input_tokens:,} | "
+            f"cache_read={report.total_usage.cache_read_tokens:,} | "
+            f"cache_write={report.total_usage.cache_write_tokens:,} | "
+            f"out={report.total_usage.output_tokens:,}\n"
+            f"Prompt:      {report.total_usage.prompt_tokens:,} total  "
+            f"(cache hit rate: {hit_pct:.1f}%)\n"
+            f"Est. cost:   {escape_markup(cost_line)}",
+            title="Eval Summary",
+            border_style=border,
         )
     )
 

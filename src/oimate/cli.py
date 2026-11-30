@@ -8,10 +8,17 @@ import sys
 from pathlib import Path
 
 from rich.console import Console
+from rich.markup import escape as escape_markup
 
 from oimate.config import Config, load_config, resolve_oimate_home
 from oimate.core.context import CHAT_SYSTEM_PROMPT, DEFAULT_SYSTEM_PROMPT
 from oimate.core.loop import AgentLoop
+from oimate.eval import (
+    EvalRunResult,
+    resolve_pricing,
+    run_eval_suite,
+    select_eval_tasks,
+)
 from oimate.policy.gatekeeper import Gatekeeper
 from oimate.providers.openai_compat import OpenAICompatAdapter
 from oimate.session.events import SessionStartEvent
@@ -24,7 +31,12 @@ from oimate.tools.shell import ShellTool
 from oimate.tools.skills import LoadSkillTool, SaveSkillTool
 from oimate.tools.todo import TodoWriteTool
 from oimate.tools.web import WebFetchTool, WebSearchTool
-from oimate.ui.terminal import TerminalUI, render_session_trace, render_sessions_list
+from oimate.ui.terminal import (
+    TerminalUI,
+    render_eval_report,
+    render_session_trace,
+    render_sessions_list,
+)
 
 
 def build_default_registry(config: Config | None = None) -> ToolRegistry:
@@ -156,6 +168,46 @@ def build_parser() -> argparse.ArgumentParser:
         help="Session ID to trace (defaults to latest active session).",
     )
 
+    eval_p = sub.add_parser(
+        "eval",
+        help="Run deterministic benchmark tasks in isolated temporary workspaces.",
+    )
+    _add_common_flags(eval_p)
+    eval_p.add_argument(
+        "--tasks",
+        default=None,
+        metavar="LIST",
+        help="Comma-separated subset of tasks to run (defaults to all 5 built-in tasks).",
+    )
+    eval_p.add_argument(
+        "--runs",
+        type=int,
+        default=1,
+        metavar="N",
+        help="Number of repeated runs per task (default: 1).",
+    )
+    eval_p.add_argument(
+        "--input-price",
+        type=float,
+        default=None,
+        metavar="USD",
+        help="Override uncached input price in USD per 1M tokens.",
+    )
+    eval_p.add_argument(
+        "--cache-read-price",
+        type=float,
+        default=None,
+        metavar="USD",
+        help="Override cached input price in USD per 1M tokens.",
+    )
+    eval_p.add_argument(
+        "--output-price",
+        type=float,
+        default=None,
+        metavar="USD",
+        help="Override output price in USD per 1M tokens.",
+    )
+
     return parser
 
 
@@ -174,6 +226,22 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         )
     if args.command == "sessions" and args.limit < 0:
         parser.error("--limit must be >= 0")
+    if args.command == "eval":
+        if args.runs < 1:
+            parser.error("--runs must be >= 1")
+        for flag, val in (
+            ("--input-price", args.input_price),
+            ("--cache-read-price", args.cache_read_price),
+            ("--output-price", args.output_price),
+        ):
+            if val is not None and val < 0:
+                parser.error(f"{flag} must be >= 0")
+        if args.tasks is not None:
+            names = [part.strip() for part in args.tasks.split(",") if part.strip()]
+            try:
+                select_eval_tasks(names)
+            except ValueError as exc:
+                parser.error(str(exc))
     return args
 
 
@@ -225,6 +293,56 @@ async def _run_async(args: argparse.Namespace) -> int:
         store = SessionStore.open(sessions_dir, trace_session_id)
         render_session_trace(console, store.events)
         return 0
+
+    if args.command == "eval":
+        config = load_config(
+            model_override=args.model,
+            base_url_override=args.base_url,
+            api_key_env_override=args.api_key_env,
+        )
+        api_key = config.resolve_api_key()
+        task_names = (
+            [part.strip() for part in args.tasks.split(",") if part.strip()]
+            if args.tasks is not None
+            else None
+        )
+        tasks = select_eval_tasks(task_names)
+        pricing = resolve_pricing(
+            config.model,
+            input_price=args.input_price,
+            cache_read_price=args.cache_read_price,
+            output_price=args.output_price,
+        )
+
+        def _make_provider() -> OpenAICompatAdapter:
+            return OpenAICompatAdapter(
+                api_key=api_key,
+                model=config.model,
+                base_url=config.base_url,
+                temperature=config.temperature,
+            )
+
+        def _on_progress(done: int, total: int, result: EvalRunResult) -> None:
+            status = "[green]PASS[/green]" if result.passed else "[red]FAIL[/red]"
+            detail = "" if result.passed else f" — {escape_markup(result.reason)}"
+            idx_label = escape_markup(f"[{done}/{total}]")
+            console.print(
+                f"[dim]{idx_label}[/dim] {escape_markup(result.task_name)} "
+                f"(run {result.run_index}/{args.runs}) ... "
+                f"{status} [dim]({result.steps} steps, {result.duration_s:.1f}s)[/dim]{detail}"
+            )
+
+        report = await run_eval_suite(
+            tasks=tasks,
+            runs=args.runs,
+            base_config=config,
+            provider_factory=_make_provider,
+            registry_factory=build_default_registry,
+            pricing=pricing,
+            on_run_complete=_on_progress,
+        )
+        render_eval_report(console, report)
+        return 0 if report.all_passed else 1
 
     ui = TerminalUI(console=console)
     config = load_config(

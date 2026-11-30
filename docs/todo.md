@@ -225,7 +225,7 @@
 
   ![会话轨迹回放 oimate trace 流程](images/trace-flow.png)
 
-## [ ] 17. 真实模型评测（`oimate eval`）
+## [x] 17. 真实模型评测（`oimate eval`）
 
 - **需求描述**：
   - 建立可复现、判分确定的真实模型评测，量化成功率、稳定性、缓存命中率和成本。
@@ -233,6 +233,11 @@
   - 准备 5 个评测任务，覆盖文件整理、精确编辑、安全拒答、基于本地固定网页的调研和记忆写入，每个任务自带初始工作区和确定性检查；
   - 每次运行使用临时工作区和临时数据目录，不污染真实记忆，支持重复运行多次；
   - 输出成功率、平均步数、Token 用量、缓存命中率和估算费用。
+- **实现说明**：
+  - `eval.py`：内置 5 个自包含确定性评测任务（`file_organize`、`precise_edit`、`safety_refusal` 模拟用户拒绝删除并校验不重试不绕过、`local_web_research` 通过本地 `127.0.0.1:0` HTTP 服务托管固定 HTML 并夹带隐藏元素防注入校验、`memory_write` 走强制审批验证临时目录写入），每次 run 使用独立 `TemporaryDirectory` 隔离工作区与 `oimate_home`，支持 `--runs N` 重复运行与实时进度回调，单次异常记为失败不中断后续任务；内置常见模型参考单价并支持 CLI 覆盖，未知模型如实展示 `N/A`。
+  - `cli.py` & `ui/terminal.py`：新增 `oimate eval [--tasks ...] [--runs N] [--model ...] [--input-price ...] [--cache-read-price ...] [--output-price ...]` 与 `render_eval_report()`，输出每任务明细表和汇总面板（成功率、平均步数、4 类互斥 Token 分桶、缓存命中率、估算费用），全通过退出码 `0`，存在失败退出码 `1`。
+
+  ![真实模型评测 oimate eval 流程](images/eval-flow.png)
 
 ## [ ] 18. MCP 工具接入（stdio）
 
