@@ -48,6 +48,7 @@ from oimate.session.events import (
 from oimate.session.store import SessionStore
 from oimate.tools.base import RiskLevel, ToolContext, ToolRegistry, ToolStatus
 from oimate.tools.memory import MemorySnapshot, load_memory_snapshot
+from oimate.tools.skills import SkillsIndexSnapshot, discover_skills
 
 
 # Harness 事件类
@@ -211,22 +212,39 @@ class AgentLoop:
                 return list(ev.memory_summary)
         return []
 
-    def _build_system_prompt(self) -> tuple[str, RulesLoadResult, MemorySnapshot]:
-        """从磁盘读取全局/工作区规则与长期记忆，与基础系统提示词拼装成完整提示词"""
+    def active_skill_names(self) -> list[str]:
+        """返回当前会话实际生效并冻结的 Skill 名称列表（优先取最新压缩点）"""
+        for ev in reversed(self.store.events):
+            if isinstance(ev, CompactionEvent):
+                return list(ev.skill_names)
+            if isinstance(ev, SessionStartEvent):
+                return list(ev.skill_names)
+        return []
+
+    def _build_system_prompt(
+        self,
+    ) -> tuple[str, RulesLoadResult, MemorySnapshot, SkillsIndexSnapshot]:
+        """从磁盘读取规则、长期记忆与 Skills 索引（仅含 load_skill 时），拼装完整系统提示词"""
         rules_result = load_rules(
             oimate_home=self.config.oimate_home,
             workspace=self.workspace,
         )
         memory_snapshot = load_memory_snapshot(self.config.memory_dir)
+        skills_snapshot = (
+            discover_skills(self.config.skills_dir)
+            if self.registry.get("load_skill") is not None
+            else SkillsIndexSnapshot()
+        )
         system_prompt = compose_system_prompt(
             self._base_system_prompt,
             rules_result,
             memory_snapshot,
+            skills_snapshot,
         )
-        return system_prompt, rules_result, memory_snapshot
+        return system_prompt, rules_result, memory_snapshot, skills_snapshot
 
     def ensure_started(self) -> SessionStartEvent:
-        """如果是新会话，先读取规则与长期记忆并写入第一条 session_start 事件冻结元信息"""
+        """如果是新会话，先读取规则、记忆与 Skills 索引并写入首条 session_start 事件冻结"""
         existing = self.store.events
         # 如果已经有 session_start 事件，直接返回第一条（resume 不重新读磁盘）
         if existing:
@@ -234,8 +252,14 @@ class AgentLoop:
             assert isinstance(first, SessionStartEvent)
             return first
 
-        system_prompt, rules_result, memory_snapshot = self._build_system_prompt()
-        self._last_context_warnings = (*rules_result.warnings, *memory_snapshot.warnings)
+        system_prompt, rules_result, memory_snapshot, skills_snapshot = (
+            self._build_system_prompt()
+        )
+        self._last_context_warnings = (
+            *rules_result.warnings,
+            *memory_snapshot.warnings,
+            *skills_snapshot.warnings,
+        )
         prefix_hash = compute_prefix_hash(system_prompt, self._tool_specs)
         event = SessionStartEvent(
             sequence=self.store.next_sequence(),
@@ -247,6 +271,7 @@ class AgentLoop:
             tool_names=self.registry.names(),
             rule_files=rules_result.rule_files,
             memory_summary=memory_snapshot.summary_items,
+            skill_names=skills_snapshot.skill_names,
         )
         self.store.append(event)
 
@@ -324,9 +349,15 @@ class AgentLoop:
                 tokens_before,
             )
 
-        # 压缩时重新读取磁盘上的规则与长期记忆，冻结为新的压缩点系统提示词
-        system_prompt, rules_result, memory_snapshot = self._build_system_prompt()
-        combined_warnings = (*rules_result.warnings, *memory_snapshot.warnings)
+        # 压缩时重新读取磁盘上的规则、长期记忆与 Skills 索引，冻结为新的压缩点系统提示词
+        system_prompt, rules_result, memory_snapshot, skills_snapshot = (
+            self._build_system_prompt()
+        )
+        combined_warnings = (
+            *rules_result.warnings,
+            *memory_snapshot.warnings,
+            *skills_snapshot.warnings,
+        )
         prefix_hash = compute_prefix_hash(system_prompt, self._tool_specs)
         candidate = CompactionEvent(
             sequence=self.store.next_sequence(),
@@ -336,6 +367,7 @@ class AgentLoop:
             prefix_hash=prefix_hash,
             rule_files=rules_result.rule_files,
             memory_summary=memory_snapshot.summary_items,
+            skill_names=skills_snapshot.skill_names,
             tokens_before=tokens_before,
             tokens_after=0,
         )

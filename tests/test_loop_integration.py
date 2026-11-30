@@ -31,6 +31,7 @@ from oimate.tools.base import ToolContext, ToolRegistry
 from oimate.tools.filesystem import EditFileTool, ReadFileTool, WriteFileTool
 from oimate.tools.memory import MemoryTool
 from oimate.tools.shell import ShellTool
+from oimate.tools.skills import LoadSkillTool, SaveSkillTool, render_skill_markdown
 from oimate.tools.todo import TodoWriteTool
 from tests.mock_provider import MockModelAdapter, MockTurn
 
@@ -1104,6 +1105,119 @@ async def test_memory_lifecycle_frozen_mid_session_and_reloaded_on_compact(
     assert "Repo uses uv and pytest for testing." in (
         provider2.recorded_requests[-1].messages[0].content
     )
+
+
+async def test_skills_index_frozen_on_demand_load_save_and_compact_refresh(
+    tmp_path: Path,
+) -> None:
+    """Skills 启动时仅注入索引，chat 不注入，save_skill 不破坏前缀且压缩后刷新索引"""
+    workspace = tmp_path / "ws"
+    workspace.mkdir()
+    cfg = _make_config(tmp_path)
+    existing = cfg.skills_dir / "note-cleanup" / "SKILL.md"
+    existing.parent.mkdir(parents=True, exist_ok=True)
+    existing.write_text(
+        render_skill_markdown(
+            "note-cleanup",
+            "Clean up messy meeting notes.",
+            "FULL_CLEANUP_INSTRUCTIONS",
+        ),
+        encoding="utf-8",
+    )
+
+    # 1) 纯对话会话（无 load_skill 工具）不注入 <skills> 索引
+    chat_store = SessionStore.create(cfg.sessions_dir, session_id="skills-chat")
+    chat_loop = AgentLoop(
+        provider=MockModelAdapter([]),
+        store=chat_store,
+        registry=ToolRegistry([]),
+        gatekeeper=Gatekeeper(cfg.policy),
+        workspace=workspace,
+        config=cfg,
+    )
+    chat_start = chat_loop.ensure_started()
+    assert "<skills>" not in chat_start.system_prompt
+    assert chat_start.skill_names == []
+
+    # 2) Agent 会话：启动时只注入名称+描述（不含正文），中途 save_skill + load_skill 不改前缀
+    store = SessionStore.create(cfg.sessions_dir, session_id="skills-agent")
+    load_tool = LoadSkillTool(skills_dir=cfg.skills_dir)
+    save_tool = SaveSkillTool(skills_dir=cfg.skills_dir)
+
+    async def allow_once(_req: ApprovalRequest) -> ApprovalResponse:
+        return "once"
+
+    provider = MockModelAdapter(
+        [
+            MockTurn(
+                tool_calls=[
+                    ToolCall(
+                        id="s1",
+                        name="save_skill",
+                        arguments={
+                            "name": "daily-log",
+                            "description": "Summarize daily engineering work.",
+                            "content": "DAILY_LOG_WORKFLOW_BODY",
+                        },
+                    ),
+                    ToolCall(
+                        id="l1",
+                        name="load_skill",
+                        arguments={"name": "daily-log"},
+                    ),
+                ]
+            ),
+            MockTurn(content="已经沉淀 daily-log 并按需读取了完整内容，附上说明方便后续压缩" * 15),
+        ]
+    )
+    loop = AgentLoop(
+        provider=provider,
+        store=store,
+        registry=ToolRegistry([load_tool, save_tool]),
+        gatekeeper=Gatekeeper(cfg.policy, approval_callback=allow_once),
+        workspace=workspace,
+        config=cfg,
+    )
+
+    _ = [ev async for ev in loop.run_turn("帮我沉淀一个 daily-log 技能并验证加载")]
+    start_ev = store.events[0]
+    assert isinstance(start_ev, SessionStartEvent)
+    assert "note-cleanup" in start_ev.skill_names
+    assert "daily-log" not in start_ev.skill_names
+    sys_step1 = provider.recorded_requests[0].messages[0].content
+    sys_step2 = provider.recorded_requests[1].messages[0].content
+    assert "<skills>" in sys_step1
+    assert "- note-cleanup: Clean up messy meeting notes." in sys_step1
+    assert "FULL_CLEANUP_INSTRUCTIONS" not in sys_step1
+    # 保存新 Skill 后本轮前缀字节级不变，但 load_skill 已能读到刚保存的正文
+    assert sys_step2 == sys_step1
+    tool_msgs = [m.content for m in provider.recorded_requests[1].messages if m.role == "tool"]
+    assert any("DAILY_LOG_WORKFLOW_BODY" in content for content in tool_msgs)
+
+    # 3) resume 保持启动时冻结的 skill_names；压缩后刷新索引包含 daily-log
+    reopened = SessionStore.open(cfg.sessions_dir, store.session_id)
+    provider2 = MockModelAdapter(
+        [
+            MockTurn(content="## 摘要\n- 已沉淀并验证 daily-log"),
+            MockTurn(content="压缩后已能在索引中看到 daily-log"),
+        ]
+    )
+    loop2 = AgentLoop(
+        provider=provider2,
+        store=reopened,
+        registry=ToolRegistry([load_tool, save_tool]),
+        gatekeeper=Gatekeeper(cfg.policy, approval_callback=allow_once),
+        workspace=workspace,
+        config=cfg,
+    )
+    assert loop2.active_skill_names() == start_ev.skill_names
+    outcome = await loop2.compact(manual=True)
+    assert outcome.status == "compacted"
+    comp_ev = [ev for ev in reopened.events if isinstance(ev, CompactionEvent)][-1]
+    assert "daily-log" in comp_ev.skill_names
+    assert "- daily-log: Summarize daily engineering work." in comp_ev.system_prompt
+    assert "DAILY_LOG_WORKFLOW_BODY" not in comp_ev.system_prompt
+    assert comp_ev.prefix_hash != start_ev.prefix_hash
 
 
 def test_layer_dependency_boundaries() -> None:

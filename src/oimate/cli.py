@@ -21,6 +21,7 @@ from oimate.tools.filesystem import EditFileTool, ReadFileTool, WriteFileTool
 from oimate.tools.memory import MemoryTool
 from oimate.tools.search import GlobTool, GrepTool
 from oimate.tools.shell import ShellTool
+from oimate.tools.skills import LoadSkillTool, SaveSkillTool
 from oimate.tools.todo import TodoWriteTool
 from oimate.tools.web import WebFetchTool, WebSearchTool
 from oimate.ui.terminal import TerminalUI
@@ -39,6 +40,7 @@ def build_default_registry(config: Config | None = None) -> ToolRegistry:
         else WebSearchTool()
     )
     memory_tool = MemoryTool(memory_dir=config.memory_dir if config is not None else None)
+    skills_dir = config.skills_dir if config is not None else None
     return ToolRegistry(
         [
             ReadFileTool(),
@@ -47,6 +49,8 @@ def build_default_registry(config: Config | None = None) -> ToolRegistry:
             GlobTool(),
             GrepTool(),
             memory_tool,
+            LoadSkillTool(skills_dir=skills_dir),
+            SaveSkillTool(skills_dir=skills_dir),
             TodoWriteTool(),
             WebFetchTool(),
             search_tool,

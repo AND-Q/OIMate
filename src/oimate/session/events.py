@@ -44,6 +44,8 @@ class SessionStartEvent(_BaseEvent):
     rule_files: list[str] = Field(default_factory=list)
     # 会话启动时已加载并冻结的长期记忆摘要列表（如 USER.md (120/1,500)）
     memory_summary: list[str] = Field(default_factory=list)
+    # 会话启动时已发现并注入索引的 Skill 名称列表
+    skill_names: list[str] = Field(default_factory=list)
 
 
 class UserMessageEvent(_BaseEvent):
@@ -111,6 +113,8 @@ class CompactionEvent(_BaseEvent):
     rule_files: list[str] = Field(default_factory=list)
     # 本次压缩重新加载并冻结的长期记忆摘要列表
     memory_summary: list[str] = Field(default_factory=list)
+    # 本次压缩重新扫描并冻结的 Skill 名称列表
+    skill_names: list[str] = Field(default_factory=list)
     tokens_before: int = 0
     tokens_after: int = 0
 

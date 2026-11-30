@@ -16,6 +16,7 @@ from oimate.tools.base import ToolContext
 from oimate.tools.filesystem import MAX_LINE_CHARS, EditFileTool, ReadFileTool, WriteFileTool
 from oimate.tools.memory import MemoryTool
 from oimate.tools.shell import ShellTool
+from oimate.tools.skills import LoadSkillTool, SaveSkillTool
 from oimate.tools.todo import MAX_TODO_CONTENT_CHARS, MAX_TODO_ITEMS, TodoWriteTool
 
 
@@ -545,4 +546,51 @@ async def test_gatekeeper_always_confirms_memory_writes(tmp_path: Path) -> None:
         arguments={"action": "add", "target": "user", "content": "fact 3"},
     )
     assert not d3.permitted and d3.decision == "deny"
+    assert len(prompts) == 2
+
+
+async def test_gatekeeper_load_skill_allows_and_save_skill_always_confirms(
+    tmp_path: Path,
+) -> None:
+    """load_skill 自动放行；save_skill 每次保存强制弹窗确认，忽略 allow_tools 与会话授权"""
+    load_tool = LoadSkillTool(skills_dir=tmp_path / "skills")
+    save_tool = SaveSkillTool(skills_dir=tmp_path / "skills")
+    prompts: list[ApprovalRequest] = []
+
+    async def approve_session(req: ApprovalRequest) -> ApprovalResponse:
+        prompts.append(req)
+        return "session"
+
+    gk = Gatekeeper(
+        PolicyConfig(allow_tools=["save_skill"]),
+        approval_callback=approve_session,
+    )
+    d_load = await gk.authorize(call_id="l1", tool=load_tool, arguments={"name": "demo"})
+    assert d_load.permitted and d_load.decision == "allow"
+    assert prompts == []
+
+    d_save1 = await gk.authorize(
+        call_id="s1",
+        tool=save_tool,
+        arguments={"name": "demo", "description": "d", "content": "body"},
+    )
+    d_save2 = await gk.authorize(
+        call_id="s2",
+        tool=save_tool,
+        arguments={"name": "demo2", "description": "d", "content": "body"},
+    )
+    assert d_save1.permitted and d_save1.decision == "ask_approved" and d_save1.scope == "once"
+    assert d_save2.permitted and d_save2.decision == "ask_approved" and d_save2.scope == "once"
+    assert len(prompts) == 2
+
+    gk_denied = Gatekeeper(
+        PolicyConfig(deny_tools=["save_skill"]),
+        approval_callback=approve_session,
+    )
+    d_save3 = await gk_denied.authorize(
+        call_id="s3",
+        tool=save_tool,
+        arguments={"name": "demo3", "description": "d", "content": "body"},
+    )
+    assert not d_save3.permitted and d_save3.decision == "deny"
     assert len(prompts) == 2

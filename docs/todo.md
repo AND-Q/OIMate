@@ -182,7 +182,7 @@
 
   ![文件化长期记忆 memory 流程](images/memory-flow.png)
 
-## [ ] 14. Skills 索引、按需加载与沉淀（`load_skill` / `save_skill`）
+## [x] 14. Skills 索引、按需加载与沉淀（`load_skill` / `save_skill`）
 
 - **需求描述**：
   - 把常用工作流封装成 `SKILL.md`，平时只占少量上下文，用到时再加载全文，并能经审批沉淀新的 Skill。
@@ -190,6 +190,13 @@
   - 扫描内置 Skills 和 `~/.oimate/skills/`，会话开始时只放入按名称排序的名称和描述，不放正文；
   - 模型可以按名称加载 Skill 全文；
   - 保存新 Skill 需要审批，名称和格式必须合法，只能写入 `~/.oimate/skills/`。
+- **实现说明**：
+  - `tools/skills.py`：零额外依赖解析与渲染 `SKILL.md` YAML frontmatter（`name` / `description` + 正文），`discover_skills()` 扫描内置 `src/oimate/builtin_skills/` 与 `<oimate_home>/skills/`（同名时用户覆盖内置），校验 `name ∈ ^[a-z0-9][a-z0-9-]{0,63}$` 且与父目录名一致、跳过并告警格式异常/二进制/断链/超 1 MB 文件，按名称字典序输出仅含名称与描述的索引。
+  - `LoadSkillTool`（`risk_level="read"`）按名称实时优先读取用户目录再读内置目录，未命中时返回可用 Skill 列表；`SaveSkillTool`（`risk_level="write"`）校验名称、描述（≤ 300 字符）与正文（≤ 32,000 字符、不含重复 frontmatter），严格限制路径落在 `<oimate_home>/skills/<name>/SKILL.md` 并拒绝软链接越界，默认 `overwrite=False` 防误覆盖，临时文件 + `os.replace` 原子落盘。
+  - `policy/gatekeeper.py`：将 `save_skill` 与 `memory` 一并纳入 `_ALWAYS_CONFIRM_TOOLS`，每次保存均强制弹窗确认（忽略 `allow_tools` 与会话白名单 `a`，服从 `deny_tools`）。
+  - `core/context.py`、`session/events.py`、`core/loop.py`、`cli.py` & `ui/terminal.py`：仅在会话注册了 `load_skill` 时于 `ensure_started()` / `compact()` 注入并冻结 `<skills>` 索引（`oimate chat` 不注入、会话中途与 `resume` 零磁盘 IO 保持 Prefix Cache 稳定）；事件记录 `skill_names`，启动面板新增 `Skills:` 展示（超过 5 个自动折叠）。
+
+  ![Skills 索引、加载与沉淀流程](images/skills-flow.png)
 
 ## [ ] 15. 内置个人助理演示 Skills
 

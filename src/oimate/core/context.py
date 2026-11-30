@@ -19,6 +19,7 @@ from oimate.session.events import (
 )
 from oimate.tools.base import ToolRegistry
 from oimate.tools.memory import MemorySnapshot, format_memory_block
+from oimate.tools.skills import SkillsIndexSnapshot, format_skills_index_block
 from oimate.tools.todo import format_todo_lines
 
 DEFAULT_SYSTEM_PROMPT = (
@@ -66,8 +67,9 @@ def compose_system_prompt(
     base_prompt: str,
     rules_result: RulesLoadResult,
     memory_snapshot: MemorySnapshot | None = None,
+    skills_snapshot: SkillsIndexSnapshot | None = None,
 ) -> str:
-    """将基础系统提示词、规则块与长期记忆块拼装成最终 system_prompt，均为空时原样返回"""
+    """将基础提示词、规则块、长期记忆块与 Skills 索引拼装成最终 system_prompt"""
     parts = [base_prompt]
     rules_block = format_rules_block(rules_result.rules)
     if rules_block:
@@ -76,6 +78,10 @@ def compose_system_prompt(
         memory_block = format_memory_block(memory_snapshot)
         if memory_block:
             parts.append(memory_block)
+    if skills_snapshot is not None:
+        skills_block = format_skills_index_block(skills_snapshot)
+        if skills_block:
+            parts.append(skills_block)
     return "\n\n".join(parts)
 
 

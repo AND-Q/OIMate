@@ -20,6 +20,7 @@ from oimate.session.events import CompactionEvent, ToolResultEvent
 from oimate.session.store import SessionStore
 from oimate.tools.base import ToolRegistry
 from oimate.tools.shell import ShellTool
+from oimate.tools.skills import LoadSkillTool, render_skill_markdown
 from oimate.ui.terminal import TerminalUI
 from tests.mock_provider import MockModelAdapter, MockTurn
 
@@ -212,6 +213,41 @@ async def test_terminal_displays_loaded_memory_summary_and_resume(tmp_path: Path
         await ui_resume.run(loop_resume, resumed=True)
 
     assert "USER.md (26/1,500)" in output_resume.getvalue()
+
+
+async def test_terminal_displays_skills_summary_and_truncates_long_list(tmp_path: Path) -> None:
+    """启动面板展示 Skills 列表，超过 5 个时折叠提示数量，resume 如实展示冻结列表"""
+    workspace = tmp_path / "ws"
+    workspace.mkdir()
+    cfg = Config(oimate_home=tmp_path / ".oimate")
+    for idx in range(1, 7):
+        name = f"skill-{idx}"
+        path = cfg.skills_dir / name / "SKILL.md"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(
+            render_skill_markdown(name, f"Skill {idx} desc", f"Body {idx}"),
+            encoding="utf-8",
+        )
+
+    store = SessionStore.create(cfg.sessions_dir, session_id="skills-banner")
+    output = io.StringIO()
+    with create_pipe_input() as pipe, create_app_session(input=pipe, output=DummyOutput()):
+        ui = TerminalUI(console=Console(file=output, color_system=None, width=240))
+        loop = AgentLoop(
+            provider=MockModelAdapter([]),
+            store=store,
+            registry=ToolRegistry([LoadSkillTool(skills_dir=cfg.skills_dir)]),
+            gatekeeper=Gatekeeper(cfg.policy),
+            workspace=workspace,
+            config=cfg,
+        )
+        pipe.send_text("/exit\r")
+        await ui.run(loop)
+
+    rendered = output.getvalue()
+    assert "Skills:" in rendered
+    assert "skill-1" in rendered
+    assert "(+1 more)" in rendered
 
 
 

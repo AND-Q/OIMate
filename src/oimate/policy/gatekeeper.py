@@ -55,7 +55,7 @@ DEFAULT_DENY_SHELL_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
 
 
 # 无论白名单或会话授权如何设置，每次调用都必须人工确认的持久化高敏感工具
-_ALWAYS_CONFIRM_TOOLS: frozenset[str] = frozenset({"memory"})
+_ALWAYS_CONFIRM_TOOLS: frozenset[str] = frozenset({"memory", "save_skill"})
 
 
 class Gatekeeper:
@@ -147,7 +147,7 @@ class Gatekeeper:
             )
 
         reason = (
-            f"Tool '{tool.name}' writes persistent memory and always requires confirmation."
+            f"Tool '{tool.name}' writes persistent state and always requires confirmation."
             if always_confirm
             else f"Tool '{tool.name}' (risk={tool.risk_level}) requires confirmation."
         )
@@ -162,7 +162,9 @@ class Gatekeeper:
             if always_confirm:
                 return ApprovalDecision(
                     decision="ask_approved",
-                    reason="Approved once by user (memory writes always require confirmation).",
+                    reason=(
+                        f"Approved once by user ('{tool.name}' always requires confirmation)."
+                    ),
                     scope="once",
                 )
             self._session_allowed.add(tool.name)

@@ -107,6 +107,14 @@ class TerminalUI:
         memory_label = (
             escape_markup(", ".join(memory_items)) if memory_items else "[dim]none[/dim]"
         )
+        skill_names = loop.active_skill_names()
+        if len(skill_names) > 5:
+            skills_text = ", ".join(skill_names[:5]) + f" (+{len(skill_names) - 5} more)"
+            skills_label = escape_markup(skills_text)
+        elif skill_names:
+            skills_label = escape_markup(", ".join(skill_names))
+        else:
+            skills_label = "[dim]none[/dim]"
         self.console.print(
             Panel(
                 f"[bold]OIMate[/bold]  ({mode_label})\n"
@@ -116,6 +124,7 @@ class TerminalUI:
                 f"Workspace: {escape_markup(str(loop.workspace))}\n"
                 f"Rules:     {rules_label}\n"
                 f"Memory:    {memory_label}\n"
+                f"Skills:    {skills_label}\n"
                 f"Prefix:    [dim]{start_ev.prefix_hash}[/dim]\n"
                 f"Commands:  [dim]/help  /usage  /compact  /exit[/dim]",
                 border_style="blue",
