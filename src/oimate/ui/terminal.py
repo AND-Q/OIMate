@@ -5,12 +5,14 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import json
+from datetime import datetime
 
 from prompt_toolkit import PromptSession
 from prompt_toolkit.history import InMemoryHistory
 from rich.console import Console
 from rich.markup import escape as escape_markup
 from rich.panel import Panel
+from rich.table import Table
 from rich.text import Text
 
 from oimate.core.loop import (
@@ -28,6 +30,51 @@ from oimate.core.loop import (
 from oimate.policy.gatekeeper import ApprovalRequest, ApprovalResponse
 from oimate.providers.base import TokenUsage
 from oimate.session.events import AssistantMessageEvent, UserMessageEvent
+from oimate.session.store import SessionSummary
+
+
+def _format_local_timestamp(raw_iso: str) -> str:
+    """将 ISO 时间字符串转换为本机时区的 YYYY-MM-DD HH:MM:SS 格式，解析失败时原样返回"""
+    try:
+        dt = datetime.fromisoformat(raw_iso)
+    except ValueError:
+        return raw_iso
+    if dt.tzinfo is not None:
+        dt = dt.astimezone()
+    return dt.strftime("%Y-%m-%d %H:%M:%S")
+
+
+def render_sessions_list(
+    console: Console,
+    sessions: list[SessionSummary],
+    *,
+    limit: int = 20,
+) -> None:
+    """以简洁表格渲染历史会话列表，无历史会话时打印友好引导提示"""
+    if not sessions:
+        console.print("[dim]No sessions found. Start one with 'oimate' or 'oimate chat'.[/dim]")
+        return
+
+    visible = sessions[:limit] if limit > 0 else sessions
+    table = Table(show_header=True, header_style="bold")
+    table.add_column("Session ID", style="cyan", no_wrap=True)
+    table.add_column("Created", no_wrap=True)
+    table.add_column("Workspace")
+
+    for summary in visible:
+        table.add_row(
+            escape_markup(summary.session_id),
+            escape_markup(_format_local_timestamp(summary.created_at)),
+            escape_markup(summary.workspace),
+        )
+
+    console.print(table)
+    if len(visible) < len(sessions):
+        console.print(
+            f"[dim]Showing {len(visible)} of {len(sessions)} sessions "
+            "(use --limit 0 to show all).[/dim]"
+        )
+    console.print("[dim]Resume with: oimate resume <session_id>[/dim]")
 
 
 def _format_usage(usage: TokenUsage) -> str:

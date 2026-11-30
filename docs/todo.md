@@ -198,13 +198,18 @@
 
   ![Skills 索引、加载与沉淀流程](images/skills-flow.png)
 
-## [ ] 15. 历史会话列表（`oimate sessions`）
+## [x] 15. 历史会话列表（`oimate sessions`）
 
 - **需求描述**：
   - 在终端直接查看本机保存的历史会话，方便挑选会话执行 `resume` 或 `trace`。
 - **需要做到**：
-  - 按最近活跃倒序列出会话 ID、模式（agent / chat）、创建时间、工作区、模型和事件数；
+  - 按最近活跃倒序列出会话 ID、创建时间（本机时区）和工作区，默认展示最近 20 条（支持 `--limit N`，`0` 显示全部）；
   - 没有历史会话时给出友好提示。
+- **实现说明**：
+  - `cli.py`：新增 `oimate sessions [--limit N]` 子命令（默认 `20`，`0` 显示全部，拒绝负数与写在子命令前的通用参数）；直接通过 `resolve_oimate_home() / "sessions"` 调用 `list_sessions()`，纯本地只读，不要求设置 API Key 或模型环境变量。
+  - `ui/terminal.py`：新增 `render_sessions_list()` 与 `_format_local_timestamp()`，将 UTC ISO 时间转为本机时区 `YYYY-MM-DD HH:MM:SS` 渲染简洁 3 列 Rich 表格（`Session ID | Created | Workspace`），超限时附注总条数与 `--limit 0` 提示，无历史会话时给出友好引导。
+
+  ![历史会话列表 oimate sessions 流程](images/sessions-flow.png)
 
 ## [ ] 16. 会话轨迹回放（`oimate trace`）
 

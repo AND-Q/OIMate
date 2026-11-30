@@ -9,7 +9,7 @@ from pathlib import Path
 
 from rich.console import Console
 
-from oimate.config import Config, load_config
+from oimate.config import Config, load_config, resolve_oimate_home
 from oimate.core.context import CHAT_SYSTEM_PROMPT, DEFAULT_SYSTEM_PROMPT
 from oimate.core.loop import AgentLoop
 from oimate.policy.gatekeeper import Gatekeeper
@@ -24,7 +24,7 @@ from oimate.tools.shell import ShellTool
 from oimate.tools.skills import LoadSkillTool, SaveSkillTool
 from oimate.tools.todo import TodoWriteTool
 from oimate.tools.web import WebFetchTool, WebSearchTool
-from oimate.ui.terminal import TerminalUI
+from oimate.ui.terminal import TerminalUI, render_sessions_list
 
 
 def build_default_registry(config: Config | None = None) -> ToolRegistry:
@@ -134,6 +134,18 @@ def build_parser() -> argparse.ArgumentParser:
     resume_p.add_argument("session_id", nargs="?", help="Session ID to resume.")
     _add_common_flags(resume_p)
 
+    sessions_p = sub.add_parser(
+        "sessions",
+        help="List saved sessions ordered by most recently active.",
+    )
+    sessions_p.add_argument(
+        "--limit",
+        type=int,
+        default=20,
+        metavar="N",
+        help="Maximum number of sessions to show (default: 20, 0 for all).",
+    )
+
     return parser
 
 
@@ -150,6 +162,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         parser.error(
             f"options must come after the subcommand, e.g. 'oimate {args.command} --model ...'"
         )
+    if args.command == "sessions" and args.limit < 0:
+        parser.error("--limit must be >= 0")
     return args
 
 
@@ -182,8 +196,13 @@ def _build_loop(
 
 
 async def _run_async(args: argparse.Namespace) -> int:
-    """按子命令新建或恢复会话并启动终端界面，返回进程退出码"""
+    """按子命令新建、恢复或列举会话，返回进程退出码"""
     console = Console()
+    if args.command == "sessions":
+        sessions_dir = resolve_oimate_home() / "sessions"
+        render_sessions_list(console, list_sessions(sessions_dir), limit=args.limit)
+        return 0
+
     ui = TerminalUI(console=console)
     config = load_config(
         model_override=args.model,
