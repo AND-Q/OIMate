@@ -12,7 +12,16 @@ from rich.console import Console
 from oimate import cli
 from oimate.core.context import CHAT_SYSTEM_PROMPT, DEFAULT_SYSTEM_PROMPT
 from oimate.core.loop import AgentLoop
-from oimate.session.events import SessionStartEvent, UserMessageEvent
+from oimate.providers.base import TokenUsage, ToolCall
+from oimate.session.events import (
+    ApprovalEvent,
+    AssistantMessageEvent,
+    CompactionEvent,
+    ErrorEvent,
+    SessionStartEvent,
+    ToolResultEvent,
+    UserMessageEvent,
+)
 from oimate.session.store import SessionStore
 
 
@@ -142,6 +151,7 @@ def test_common_flags_after_subcommand_or_without_one(
         ["--model", "x", "chat"],
         ["--workspace", "/tmp", "resume"],
         ["--model", "x", "sessions"],
+        ["--model", "x", "trace"],
     ],
 )
 def test_common_flags_before_subcommand_are_rejected(
@@ -239,3 +249,184 @@ async def test_sessions_command_lists_by_recency_without_api_key(
     with pytest.raises(SystemExit) as exc_info:
         cli.parse_args(["sessions", "--limit", "-1"])
     assert exc_info.value.code == 2
+
+
+async def test_trace_command_defaults_to_latest_and_renders_timeline_and_usage(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """oimate trace 离线只读，支持默认最近会话与指定 ID，展示全量时间线、压缩与 Token 汇总"""
+    home = tmp_path / ".oimate"
+    monkeypatch.setenv("OIMATE_HOME", str(home))
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+
+    buffers: list[io.StringIO] = []
+
+    def _make_console() -> Console:
+        buf = io.StringIO()
+        buffers.append(buf)
+        return Console(file=buf, color_system=None, width=220)
+
+    monkeypatch.setattr(cli, "Console", _make_console)
+
+    # 1) 无历史会话时提示并返回退出码 1
+    assert await cli._run_async(cli.parse_args(["trace"])) == 1
+    assert "No existing sessions found to trace." in buffers[-1].getvalue()
+
+    # 2) 构造包含全部事件类型的详细会话 s1 与较新会话 s2
+    sessions_dir = home / "sessions"
+    s1 = SessionStore.create(sessions_dir, session_id="20261130-050000-trace1")
+    s1.append(
+        SessionStartEvent(
+            sequence=1,
+            session_id=s1.session_id,
+            workspace="/tmp/demo-ws",
+            model="deepseek-chat",
+            system_prompt="sys",
+            prefix_hash="1111aaaa",
+            tool_names=["read_file", "shell"],
+        )
+    )
+    s1.append(UserMessageEvent(sequence=2, content="检查脚本并运行测试"))
+    s1.append(
+        AssistantMessageEvent(
+            sequence=3,
+            reasoning="先读文件再跑测试",
+            tool_calls=[
+                ToolCall(id="c1", name="read_file", arguments={"path": "app.py"}),
+                ToolCall(id="c2", name="shell", arguments={"command": "pytest"}),
+            ],
+            usage=TokenUsage(
+                uncached_input_tokens=400,
+                cache_read_tokens=600,
+                cache_write_tokens=100,
+                output_tokens=50,
+            ),
+            stop_reason="tool_calls",
+        )
+    )
+    s1.append(
+        ApprovalEvent(
+            sequence=4,
+            call_id="c1",
+            tool_name="read_file",
+            decision="allow",
+            reason="Read-only tool allowed by default.",
+            scope="rule",
+        )
+    )
+    s1.append(
+        ToolResultEvent(
+            sequence=5,
+            call_id="c1",
+            tool_name="read_file",
+            content="print('ok')",
+            is_error=False,
+            status="ok",
+            duration_ms=12,
+            artifact_path="/tmp/outputs/c1.txt",
+        )
+    )
+    s1.append(
+        ApprovalEvent(
+            sequence=6,
+            call_id="c2",
+            tool_name="shell",
+            decision="ask_denied",
+            reason="Denied by user.",
+            scope="once",
+        )
+    )
+    s1.append(
+        ToolResultEvent(
+            sequence=7,
+            call_id="c2",
+            tool_name="shell",
+            content="Tool call denied (ask_denied): Denied by user.",
+            is_error=True,
+            status="denied",
+            duration_ms=0,
+        )
+    )
+    s1.append(
+        AssistantMessageEvent(
+            sequence=8,
+            content="已读取文件，测试执行已按你的要求取消。",
+            usage=TokenUsage(
+                uncached_input_tokens=100,
+                cache_read_tokens=900,
+                cache_write_tokens=0,
+                output_tokens=30,
+            ),
+            stop_reason="stop",
+        )
+    )
+    s1.append(
+        CompactionEvent(
+            sequence=9,
+            summary="已完成首轮检查。",
+            compacted_through_sequence=8,
+            system_prompt="sys-v2",
+            prefix_hash="2222bbbb",
+            tokens_before=2_000,
+            tokens_after=600,
+        )
+    )
+    s1.append(
+        ErrorEvent(
+            sequence=10,
+            code="rate_limit",
+            message="Temporary upstream error",
+            recoverable=True,
+        )
+    )
+
+    s2 = SessionStore.create(sessions_dir, session_id="20261130-060000-trace2")
+    s2.append(
+        SessionStartEvent(
+            sequence=1,
+            session_id=s2.session_id,
+            workspace="/tmp/latest-ws",
+            model="gpt-4o-mini",
+            system_prompt="sys",
+            prefix_hash="9999ffff",
+            tool_names=[],
+        )
+    )
+
+    # 3) 不传 session_id 默认回放最近活跃会话 s2
+    assert await cli._run_async(cli.parse_args(["trace"])) == 0
+    latest_out = buffers[-1].getvalue()
+    assert s2.session_id in latest_out
+    assert "chat" in latest_out
+
+    # 4) 指定 session_id 回放 s1，校验时间线、审批、落盘、压缩前缀变化与 4 类 Token 汇总
+    assert await cli._run_async(cli.parse_args(["trace", s1.session_id])) == 0
+    detail_out = buffers[-1].getvalue()
+    assert s1.session_id in detail_out
+    assert "1111aaaa → 2222bbbb" in detail_out
+    assert "Turn 1" in detail_out
+    assert "thinking=8 chars" in detail_out
+    assert "allow (rule)" in detail_out
+    assert "ask_denied (once)" in detail_out
+    assert "spilled → /tmp/outputs/c1.txt" in detail_out
+    assert "Compaction" in detail_out
+    assert "between turns" in detail_out
+    assert "1111aaaa → 2222bbbb (changed)" in detail_out
+    assert "Error [rate_limit]: Temporary upstream error" in detail_out
+    # 汇总 Token：uncached=500, cache_read=1,500, cache_write=100, out=80, prompt=2,100
+    assert "Turns:       1" in detail_out
+    assert "Steps: 2" in detail_out
+    assert "Tools: 2 (1 ok / 1 err)" in detail_out
+    assert "Tool time: 12ms" in detail_out
+    assert "Compactions: 1" in detail_out
+    assert "Errors: 1" in detail_out
+    assert "uncached_in=500" in detail_out
+    assert "cache_read=1,500" in detail_out
+    assert "cache_write=100" in detail_out
+    assert "out=80" in detail_out
+    assert "2,100 total" in detail_out
+    assert "71.4%" in detail_out
+
+    # 5) 不存在的 session_id 抛出 FileNotFoundError（由 main 捕获报错）
+    with pytest.raises(FileNotFoundError):
+        await cli._run_async(cli.parse_args(["trace", "no-such-session"]))

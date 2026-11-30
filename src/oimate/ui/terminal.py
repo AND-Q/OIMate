@@ -29,7 +29,16 @@ from oimate.core.loop import (
 )
 from oimate.policy.gatekeeper import ApprovalRequest, ApprovalResponse
 from oimate.providers.base import TokenUsage
-from oimate.session.events import AssistantMessageEvent, UserMessageEvent
+from oimate.session.events import (
+    ApprovalEvent,
+    AssistantMessageEvent,
+    CompactionEvent,
+    ErrorEvent,
+    SessionEvent,
+    SessionStartEvent,
+    ToolResultEvent,
+    UserMessageEvent,
+)
 from oimate.session.store import SessionSummary
 
 
@@ -74,7 +83,200 @@ def render_sessions_list(
             f"[dim]Showing {len(visible)} of {len(sessions)} sessions "
             "(use --limit 0 to show all).[/dim]"
         )
-    console.print("[dim]Resume with: oimate resume <session_id>[/dim]")
+    console.print(
+        "[dim]Resume: oimate resume <session_id>  |  Trace: oimate trace <session_id>[/dim]"
+    )
+
+
+def _format_local_time_only(raw_iso: str) -> str:
+    """将 ISO 时间字符串转换为本机时区的 HH:MM:SS 格式，解析失败时原样返回"""
+    try:
+        dt = datetime.fromisoformat(raw_iso)
+    except ValueError:
+        return raw_iso
+    if dt.tzinfo is not None:
+        dt = dt.astimezone()
+    return dt.strftime("%H:%M:%S")
+
+
+def _single_line_preview(text: str, max_chars: int = 160) -> str:
+    """将多行文本折叠为单行预览，超出长度时追加省略号"""
+    collapsed = " ".join(text.split())
+    if len(collapsed) > max_chars:
+        return collapsed[:max_chars] + "..."
+    return collapsed
+
+
+def render_session_trace(console: Console, events: list[SessionEvent]) -> None:
+    """离线按时间线回放会话事件，并汇总耗时、各类 Token 用量与 Prefix Cache 命中率"""
+    if not events or not isinstance(events[0], SessionStartEvent):
+        console.print("[red]Session trace is empty or missing session_start event.[/red]")
+        return
+
+    start = events[0]
+    mode = "agent" if start.tool_names else "chat"
+    prefix_chain: list[str] = [start.prefix_hash]
+    for ev in events[1:]:
+        if isinstance(ev, CompactionEvent) and ev.prefix_hash != prefix_chain[-1]:
+            prefix_chain.append(ev.prefix_hash)
+
+    console.print(
+        Panel(
+            f"Session:   [cyan]{escape_markup(start.session_id)}[/cyan]\n"
+            f"Created:   {escape_markup(_format_local_timestamp(start.created_at))}\n"
+            f"Mode:      {mode}\n"
+            f"Model:     [green]{escape_markup(start.model)}[/green]\n"
+            f"Workspace: {escape_markup(start.workspace)}\n"
+            f"Prefix:    [dim]{escape_markup(' → '.join(prefix_chain))}[/dim]",
+            title="Session Trace",
+            border_style="blue",
+        )
+    )
+
+    total_usage = TokenUsage()
+    turns = 0
+    assistant_steps = 0
+    tool_total = 0
+    tool_ok = 0
+    tool_err = 0
+    tool_duration_ms = 0
+    compactions = 0
+    errors = 0
+    in_open_turn = False
+    last_prefix_hash = start.prefix_hash
+
+    for ev in events[1:]:
+        seq_tag = f"[dim]#{ev.sequence:<3d} {_format_local_time_only(ev.created_at)}[/dim]"
+
+        if isinstance(ev, UserMessageEvent):
+            turns += 1
+            in_open_turn = True
+            console.print(
+                f"\n[bold blue]── Turn {turns} "
+                f"({_format_local_time_only(ev.created_at)}) ──[/bold blue]"
+            )
+            console.print(
+                f"{seq_tag} [bold]User:[/bold] {escape_markup(_single_line_preview(ev.content))}"
+            )
+
+        elif isinstance(ev, AssistantMessageEvent):
+            assistant_steps += 1
+            total_usage = total_usage + ev.usage
+            stop_tag = ev.stop_reason or "stop"
+            think_part = (
+                f" [dim italic](thinking={len(ev.reasoning):,} chars)[/dim italic]"
+                if ev.reasoning
+                else ""
+            )
+            console.print(
+                f"{seq_tag} [bold green]Assistant[/bold green] "
+                f"[dim]{escape_markup(f'[{stop_tag}]')} {_format_usage(ev.usage)}[/dim]"
+                f"{think_part}"
+            )
+            for call in ev.tool_calls:
+                args_str = _single_line_preview(
+                    json.dumps(call.arguments, ensure_ascii=False),
+                    max_chars=140,
+                )
+                console.print(
+                    f"              [cyan]⚙ {escape_markup(call.name)}[/cyan]"
+                    f"[dim]({escape_markup(args_str)})[/dim]"
+                )
+            if ev.content.strip():
+                console.print(
+                    f"              {escape_markup(_single_line_preview(ev.content, 200))}"
+                )
+            if not ev.tool_calls:
+                in_open_turn = False
+
+        elif isinstance(ev, ApprovalEvent):
+            if ev.decision == "allow":
+                style = "dim"
+                glyph = "·"
+            elif ev.decision == "ask_approved":
+                style = "yellow"
+                glyph = "✓"
+            else:
+                style = "red"
+                glyph = "✗"
+            reason_part = f": {escape_markup(ev.reason)}" if ev.reason else ""
+            console.print(
+                f"{seq_tag} [{style}]{glyph} approval  {escape_markup(ev.tool_name)}  "
+                f"{ev.decision} ({ev.scope}){reason_part}[/{style}]"
+            )
+
+        elif isinstance(ev, ToolResultEvent):
+            tool_total += 1
+            tool_duration_ms += ev.duration_ms
+            if ev.is_error or ev.status != "ok":
+                tool_err += 1
+                style = "red"
+            else:
+                tool_ok += 1
+                style = "green"
+            spill_part = (
+                f"  [dim]spilled → {escape_markup(ev.artifact_path)}[/dim]"
+                if ev.artifact_path
+                else ""
+            )
+            console.print(
+                f"{seq_tag} [{style}]→ {escape_markup(ev.tool_name)}  "
+                f"{ev.status} ({ev.duration_ms:,}ms)[/{style}]{spill_part}"
+            )
+            if ev.is_error and ev.content.strip():
+                console.print(
+                    f"              [dim red]"
+                    f"{escape_markup(_single_line_preview(ev.content, 180))}[/dim red]"
+                )
+
+        elif isinstance(ev, CompactionEvent):
+            compactions += 1
+            placement = "in-turn" if in_open_turn else "between turns"
+            if ev.prefix_hash != last_prefix_hash:
+                prefix_note = f"prefix: {last_prefix_hash} → {ev.prefix_hash} (changed)"
+            else:
+                prefix_note = f"prefix: {ev.prefix_hash} (unchanged)"
+            last_prefix_hash = ev.prefix_hash
+            if not in_open_turn:
+                console.print()
+            console.print(
+                f"{seq_tag} [bold magenta]⟳ Compaction[/bold magenta] "
+                f"[dim]({placement}) through #{ev.compacted_through_sequence} | "
+                f"~{ev.tokens_before:,} → ~{ev.tokens_after:,} tokens | "
+                f"{escape_markup(prefix_note)}[/dim]"
+            )
+            if ev.summary.strip():
+                console.print(
+                    f"              [dim]{escape_markup(_single_line_preview(ev.summary, 160))}"
+                    "[/dim]"
+                )
+
+        elif isinstance(ev, ErrorEvent):
+            errors += 1
+            in_open_turn = False
+            console.print(
+                f"{seq_tag} [bold red]⚠ Error {escape_markup(f'[{ev.code}]')}:[/bold red] "
+                f"{escape_markup(ev.message)}"
+            )
+
+    hit_pct = total_usage.cache_hit_rate * 100.0
+    console.print()
+    console.print(
+        Panel(
+            f"Turns:       {turns}   Steps: {assistant_steps}   "
+            f"Tools: {tool_total} ({tool_ok} ok / {tool_err} err)   "
+            f"Tool time: {tool_duration_ms:,}ms\n"
+            f"Compactions: {compactions}   Errors: {errors}\n"
+            f"Tokens:      uncached_in={total_usage.uncached_input_tokens:,} | "
+            f"cache_read={total_usage.cache_read_tokens:,} | "
+            f"cache_write={total_usage.cache_write_tokens:,} | "
+            f"out={total_usage.output_tokens:,}\n"
+            f"Prompt:      {total_usage.prompt_tokens:,} total  "
+            f"(cache hit rate: {hit_pct:.1f}%)",
+            title="Summary",
+            border_style="cyan",
+        )
+    )
 
 
 def _format_usage(usage: TokenUsage) -> str:

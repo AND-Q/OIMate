@@ -24,7 +24,7 @@ from oimate.tools.shell import ShellTool
 from oimate.tools.skills import LoadSkillTool, SaveSkillTool
 from oimate.tools.todo import TodoWriteTool
 from oimate.tools.web import WebFetchTool, WebSearchTool
-from oimate.ui.terminal import TerminalUI, render_sessions_list
+from oimate.ui.terminal import TerminalUI, render_session_trace, render_sessions_list
 
 
 def build_default_registry(config: Config | None = None) -> ToolRegistry:
@@ -146,6 +146,16 @@ def build_parser() -> argparse.ArgumentParser:
         help="Maximum number of sessions to show (default: 20, 0 for all).",
     )
 
+    trace_p = sub.add_parser(
+        "trace",
+        help="Replay a saved session timeline with tool durations, token usage, and cache rate.",
+    )
+    trace_p.add_argument(
+        "session_id",
+        nargs="?",
+        help="Session ID to trace (defaults to latest active session).",
+    )
+
     return parser
 
 
@@ -201,6 +211,19 @@ async def _run_async(args: argparse.Namespace) -> int:
     if args.command == "sessions":
         sessions_dir = resolve_oimate_home() / "sessions"
         render_sessions_list(console, list_sessions(sessions_dir), limit=args.limit)
+        return 0
+
+    if args.command == "trace":
+        sessions_dir = resolve_oimate_home() / "sessions"
+        trace_session_id: str | None = args.session_id
+        if not trace_session_id:
+            recent = list_sessions(sessions_dir)
+            if not recent:
+                console.print("[red]No existing sessions found to trace.[/red]")
+                return 1
+            trace_session_id = recent[0].session_id
+        store = SessionStore.open(sessions_dir, trace_session_id)
+        render_session_trace(console, store.events)
         return 0
 
     ui = TerminalUI(console=console)

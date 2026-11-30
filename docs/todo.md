@@ -211,7 +211,7 @@
 
   ![历史会话列表 oimate sessions 流程](images/sessions-flow.png)
 
-## [ ] 16. 会话轨迹回放（`oimate trace`）
+## [x] 16. 会话轨迹回放（`oimate trace`）
 
 - **需求描述**：
   - 离线回看任意会话的执行过程、耗时、Token 用量和 Prefix Cache 命中率。
@@ -219,6 +219,11 @@
   - 默认回放最近活跃的会话，也可以指定会话 ID；
   - 按时间线展示每轮对话、工具调用的状态与耗时，以及压缩事件；
   - 汇总各类 Token 用量（未命中缓存的输入、缓存读取、缓存写入、输出）和缓存命中率。
+- **实现说明**：
+  - `cli.py`：新增 `oimate trace [session_id]` 子命令（纯本地离线只读，无需 API Key 或模型环境变量），省略 `session_id` 时通过 `list_sessions()` 自动选取最近活跃会话，无会话时提示并返回退出码 `1`；顺带在 `oimate sessions` 底部引导中补上 `oimate trace <session_id>`。
+  - `ui/terminal.py`：新增 `render_session_trace()`，输出顶部 `Session Trace` 面板（含 Prefix 哈希演进链）、按 `Turn N` 分组且序号连续的全量事件时间线（展示思考过程字数、全部 `approval` 判定、工具状态/耗时/落盘路径与错因预览、轮内/轮间 `Compaction` 及 `prefix_hash` 变化标识、错误事件）与底部 `Summary` 面板（轮数、步数、工具成功/异常数与总耗时、压缩/错误数、4 类互斥 Token 分桶及 Prefix Cache 命中率）。
+
+  ![会话轨迹回放 oimate trace 流程](images/trace-flow.png)
 
 ## [ ] 17. 真实模型评测（`oimate eval`）
 
