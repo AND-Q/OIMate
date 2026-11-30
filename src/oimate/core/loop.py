@@ -418,15 +418,18 @@ class AgentLoop:
             shell_timeout_s=self.config.shell_timeout_s,
             max_output_chars=self.config.max_tool_output_chars,
         )
-        # 步数循环
+        # 步数循环（每轮最多尝试一次自动压缩，避免摘要失败或未缩短时后续步数重复空烧）
+        auto_compact_attempted = False
         for step in range(1, self.config.max_steps + 1):
             # 把全部历史事件拼成消息列表，并在超阈值时自动压缩早期轮次
             messages = project_messages(self.store.events)
             compact_limit = int(self.config.context_window * self.config.compact_threshold)
             if (
-                compact_limit > 0
+                not auto_compact_attempted
+                and compact_limit > 0
                 and estimate_request_tokens(messages, self._tool_specs) > compact_limit
             ):
+                auto_compact_attempted = True
                 outcome = await self.compact(manual=False)
                 if outcome.status == "compacted":
                     yield CompactionNoticeEvent(

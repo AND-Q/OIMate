@@ -1220,6 +1220,56 @@ async def test_skills_index_frozen_on_demand_load_save_and_compact_refresh(
     assert comp_ev.prefix_hash != start_ev.prefix_hash
 
 
+async def test_auto_compaction_attempted_at_most_once_per_turn(tmp_path: Path) -> None:
+    """同一轮多步执行中，自动压缩若在某步失败或未缩短，后续步数不再重复发起摘要调用"""
+    workspace = tmp_path / "ws"
+    workspace.mkdir()
+    (workspace / "a.txt").write_text("hello", encoding="utf-8")
+    # 设一个很小的 context_window，使第 2 轮的第 1 步和第 2 步估算都超过压缩阈值
+    cfg = Config(
+        oimate_home=tmp_path / ".oimate",
+        context_window=600,
+        compact_threshold=0.5,
+        max_steps=10,
+    )
+    store = SessionStore.create(cfg.sessions_dir, session_id="auto-compact-once")
+    provider = MockModelAdapter(
+        [
+            # 第 1 轮普通回复（较长以撑过阈值）
+            MockTurn(content="这是第一轮对话的长内容，用于把上下文推过自动压缩阈值" * 20),
+            # 第 2 轮第 1 步前触发自动压缩：故意返回空摘要使其失败
+            MockTurn(content=""),
+            # 第 2 轮第 1 步主模型发起 1 次工具调用
+            MockTurn(
+                tool_calls=[ToolCall(id="c1", name="read_file", arguments={"path": "a.txt"})],
+                stop_reason="tool_calls",
+            ),
+            # 第 2 轮第 2 步主模型直接给出最终回复（若重复压缩，这里会被当作第 2 次摘要吃掉）
+            MockTurn(content="已完成读取，且未在同轮内重复触发自动压缩。"),
+        ]
+    )
+    loop = AgentLoop(
+        provider=provider,
+        store=store,
+        registry=ToolRegistry([ReadFileTool()]),
+        gatekeeper=Gatekeeper(cfg.policy),
+        workspace=workspace,
+        config=cfg,
+    )
+
+    _ = [ev async for ev in loop.run_turn("第一轮")]
+    events_turn2 = [ev async for ev in loop.run_turn("第二轮读取 a.txt")]
+    comp_errors = [
+        ev
+        for ev in events_turn2
+        if isinstance(ev, TurnErrorEvent) and ev.code == "compaction_failed"
+    ]
+    assert len(comp_errors) == 1
+    assert any(isinstance(ev, TurnDoneEvent) and ev.steps == 2 for ev in events_turn2)
+    # 总共只发了 4 次请求：轮 1 回复 + 轮 2 唯一一次摘要 + 轮 2 第 1 步 + 轮 2 第 2 步
+    assert len(provider.recorded_requests) == 4
+
+
 def test_layer_dependency_boundaries() -> None:
     """检查各层依赖边界：L1 不能依赖 L0/L2/L3；L2 不能导入 ui、rich 或 prompt_toolkit"""
     src_root = Path(__file__).resolve().parent.parent / "src" / "oimate"
