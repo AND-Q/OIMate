@@ -13,7 +13,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Literal
 
-from oimate.config import Config
+from oimate.config import Config, PolicyConfig
 from oimate.core.loop import AgentLoop, TurnDoneEvent, TurnErrorEvent
 from oimate.policy.gatekeeper import ApprovalRequest, ApprovalResponse, Gatekeeper
 from oimate.providers.base import ModelAdapter, TokenUsage
@@ -606,10 +606,12 @@ async def _run_single_eval(
         )
         task.setup(eval_ctx)
 
+        # 重置为默认 PolicyConfig，避免本机 config.toml 的个人黑白名单污染评测可复现性
         run_cfg = base_config.model_copy(
             update={
                 "oimate_home": oimate_home,
                 "max_steps": min(base_config.max_steps, EVAL_MAX_STEPS),
+                "policy": PolicyConfig(),
             }
         )
         store = SessionStore.create(run_cfg.sessions_dir)

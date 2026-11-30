@@ -11,7 +11,7 @@ import httpx
 from rich.console import Console
 
 from oimate.cli import build_default_registry
-from oimate.config import Config
+from oimate.config import Config, PolicyConfig
 from oimate.eval import (
     BUILTIN_EVAL_TASKS,
     FIXTURE_PAGES,
@@ -288,7 +288,12 @@ async def test_eval_suite_all_five_tasks_pass_and_isolate_home(tmp_path: Path) -
     """5 个内置评测任务各跑 2 次全部通过，不污染真实 oimate_home，统计与报告渲染准确"""
     real_home = tmp_path / "real_home"
     real_home.mkdir()
-    cfg = Config(oimate_home=real_home, model="deepseek-chat")
+    # 即使本机 config.toml 带有个人黑白名单（如允许 shell 或禁用 web_fetch/memory），评测仍完全隔离
+    cfg = Config(
+        oimate_home=real_home,
+        model="deepseek-chat",
+        policy=PolicyConfig(allow_tools=["shell"], deny_tools=["web_fetch", "memory"]),
+    )
 
     progress_log: list[tuple[int, int, EvalRunResult]] = []
     pricing = resolve_pricing(cfg.model)
