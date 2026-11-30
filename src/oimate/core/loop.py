@@ -221,6 +221,15 @@ class AgentLoop:
                 return list(ev.skill_names)
         return []
 
+    def active_prefix_hash(self) -> str:
+        """返回当前会话实际生效的前缀哈希（优先取最新压缩点）"""
+        for ev in reversed(self.store.events):
+            if isinstance(ev, CompactionEvent):
+                return ev.prefix_hash
+            if isinstance(ev, SessionStartEvent):
+                return ev.prefix_hash
+        return ""
+
     def _build_system_prompt(
         self,
     ) -> tuple[str, RulesLoadResult, MemorySnapshot, SkillsIndexSnapshot]:

@@ -250,4 +250,53 @@ async def test_terminal_displays_skills_summary_and_truncates_long_list(tmp_path
     assert "(+1 more)" in rendered
 
 
+async def test_terminal_resume_banner_shows_compacted_active_prefix_hash(tmp_path: Path) -> None:
+    """压缩后 resume 会话时，启动面板应展示最新 CompactionEvent 的 prefix_hash 而非旧值"""
+    workspace = tmp_path / "ws"
+    workspace.mkdir()
+    cfg = Config(oimate_home=tmp_path / ".oimate")
+    store = SessionStore.create(cfg.sessions_dir, session_id="resume-prefix-hash")
+    provider = MockModelAdapter(
+        [
+            MockTurn(content="第一轮较长回复内容，供后续手动压缩确实缩短上下文" * 20),
+            MockTurn(content="## 摘要\n- 已完成"),
+        ]
+    )
+    loop = AgentLoop(
+        provider=provider,
+        store=store,
+        registry=ToolRegistry([]),
+        gatekeeper=Gatekeeper(cfg.policy),
+        workspace=workspace,
+        config=cfg,
+    )
+    _ = [ev async for ev in loop.run_turn("第一轮")]
+    old_hash = loop.active_prefix_hash()
+    # 压缩前写入工作区 AGENTS.md，使压缩后产生新的 prefix_hash
+    (workspace / "AGENTS.md").write_text("Workspace rule added before compact.", encoding="utf-8")
+    out = await loop.compact(manual=True)
+    assert out.status == "compacted"
+    new_hash = loop.active_prefix_hash()
+    assert new_hash != old_hash
+
+    reopened = SessionStore.open(cfg.sessions_dir, store.session_id)
+    buf = io.StringIO()
+    with create_pipe_input() as pipe, create_app_session(input=pipe, output=DummyOutput()):
+        ui = TerminalUI(console=Console(file=buf, color_system=None, width=200))
+        resumed_loop = AgentLoop(
+            provider=MockModelAdapter([]),
+            store=reopened,
+            registry=ToolRegistry([]),
+            gatekeeper=Gatekeeper(cfg.policy),
+            workspace=workspace,
+            config=cfg,
+        )
+        pipe.send_text("/exit\r")
+        await ui.run(resumed_loop, resumed=True)
+
+    banner = buf.getvalue()
+    assert new_hash in banner
+    assert old_hash not in banner
+
+
 

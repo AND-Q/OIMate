@@ -442,7 +442,7 @@ class TerminalUI:
                 f"Rules:     {rules_label}\n"
                 f"Memory:    {memory_label}\n"
                 f"Skills:    {skills_label}\n"
-                f"Prefix:    [dim]{start_ev.prefix_hash}[/dim]\n"
+                f"Prefix:    [dim]{escape_markup(loop.active_prefix_hash())}[/dim]\n"
                 f"Commands:  [dim]/help  /usage  /compact  /exit[/dim]",
                 border_style="blue",
             )
