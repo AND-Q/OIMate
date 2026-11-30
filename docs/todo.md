@@ -151,7 +151,7 @@
 
   ![计划复述工具 todo_write 流程](images/todo-write-flow.png)
 
-## [ ] 12. 全局与工作区规则加载（`AGENTS.md`）
+## [x] 12. 全局与工作区规则加载（`AGENTS.md`）
 
 - **需求描述**：
   - 启动时读取用户的全局偏好和当前工作区的约定，让 Agent 在不同目录下遵循对应规则。
@@ -159,6 +159,12 @@
   - 依次加载 `~/.oimate/AGENTS.md` 和当前工作区根目录的 `AGENTS.md`，直接加载、不需要用户确认，任一不存在都能正常启动；只认 `AGENTS.md`，不读 `CLAUDE.md` 等其他规则文件，也不读子目录中的规则；
   - 规则在会话开始时固定，会话中途不变，压缩时重新读取；启动信息中列出已加载的规则文件；
   - 单个文件和总长度都有上限，超出时保留开头和结尾，注明省略的内容和文件路径，并提示用户。
+- **实现说明**：
+  - `core/rules.py`：实现 `load_rules()` 与 `format_rules_block()`，按固定顺序发现 `<oimate_home>/AGENTS.md`（`global`）与 `<workspace>/AGENTS.md`（`workspace`），免审批加载、路径去重，静默跳过不存在与空白文件，跳过并告警目录、非普通文件、断链、二进制、非 UTF-8 与超过 2 MB 的异常文件（不阻断启动）。
+  - 双上限配额与单次首尾截断：单文件上限 `15,000` 字符、总上限 `20,000` 字符，先按保底水桶算法一次性计算最终配额避免二次截断；超限时扣除省略标记后按 **70% 开头 + 30% 结尾** 截断，并扫描被省略区间的 Markdown 章节标题（最多 10 个，跳过代码块内 `#` 注释），连同省略字符数与完整文件路径写入省略标记与终端告警。
+  - `core/context.py`、`session/events.py`、`core/loop.py` & `ui/terminal.py`：`oimate` 与 `oimate chat` 统一通过 `_build_system_prompt()` 在新会话 `ensure_started()` 与上下文压缩 `compact()` 时加载并冻结进 `SessionStartEvent` / `CompactionEvent`（含 `rule_files`），会话中途与 `resume` 零磁盘 IO 保持 Prefix Cache 稳定；启动面板展示 `Rules:` 生效列表，截断或读取异常在启动与压缩时黄色提示用户。
+
+  ![全局与工作区规则加载流程](images/rules-load-flow.png)
 
 ## [ ] 13. 文件化长期记忆（`memory`）
 

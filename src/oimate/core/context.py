@@ -7,6 +7,7 @@ import json
 from datetime import UTC, datetime
 from pathlib import Path
 
+from oimate.core.rules import RulesLoadResult, format_rules_block
 from oimate.providers.base import Message, ToolSpec
 from oimate.session.events import (
     AssistantMessageEvent,
@@ -58,6 +59,14 @@ CHAT_SYSTEM_PROMPT = (
     "- Never claim to have read a file or run a command, and never invent their contents or "
     "output."
 )
+
+
+def compose_system_prompt(base_prompt: str, rules_result: RulesLoadResult) -> str:
+    """将基础系统提示词与已加载的规则块拼装成最终 system_prompt，无有效规则时原样返回"""
+    rules_block = format_rules_block(rules_result.rules)
+    if not rules_block:
+        return base_prompt
+    return f"{base_prompt}\n\n{rules_block}"
 
 
 def tool_specs_from_registry(registry: ToolRegistry) -> list[ToolSpec]:

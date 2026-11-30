@@ -33,6 +33,9 @@ class _RecordingUI:
 @pytest.fixture
 def run_cli(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     home = tmp_path / ".oimate"
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    monkeypatch.chdir(ws)
     monkeypatch.setenv("OIMATE_HOME", str(home))
     monkeypatch.setenv("OIMATE_TEST_API_KEY", "test-key")
     monkeypatch.setattr(cli, "TerminalUI", _RecordingUI)

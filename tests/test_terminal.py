@@ -110,3 +110,60 @@ async def test_terminal_manual_compact_command(tmp_path: Path) -> None:
     assert "简短摘要" in comp_events[0].summary
 
 
+async def test_terminal_displays_loaded_rules_and_truncation_warnings(tmp_path: Path) -> None:
+    """启动面板展示已加载的规则文件并在截断时打印提示；resume 展示日志里冻结的规则"""
+    workspace = tmp_path / "ws"
+    workspace.mkdir()
+    cfg = Config(oimate_home=tmp_path / ".oimate")
+    cfg.oimate_home.mkdir(parents=True, exist_ok=True)
+    global_rule = cfg.oimate_home / "AGENTS.md"
+    ws_rule = workspace / "AGENTS.md"
+    global_rule.write_text("Global rule.", encoding="utf-8")
+    ws_rule.write_text("# Top\n" + ("R" * 16_000) + "\n## Bottom\nEnd.", encoding="utf-8")
+
+    store = SessionStore.create(cfg.sessions_dir, session_id="rules-banner")
+    provider = MockModelAdapter([])
+    output = io.StringIO()
+
+    with create_pipe_input() as pipe, create_app_session(input=pipe, output=DummyOutput()):
+        ui = TerminalUI(console=Console(file=output, color_system=None, width=240))
+        loop = AgentLoop(
+            provider=provider,
+            store=store,
+            registry=ToolRegistry([]),
+            gatekeeper=Gatekeeper(cfg.policy),
+            workspace=workspace,
+            config=cfg,
+        )
+        pipe.send_text("/exit\r")
+        await ui.run(loop)
+
+    rendered = output.getvalue()
+    assert "Rules:" in rendered
+    assert str(global_rule.resolve()) in rendered
+    assert str(ws_rule.resolve()) in rendered
+    assert "Rule file truncated:" in rendered
+
+    # 删除磁盘规则文件后 resume，启动面板仍如实展示本会话冻结的规则列表且不重复报新告警
+    ws_rule.unlink()
+    reopened = SessionStore.open(cfg.sessions_dir, store.session_id)
+    output_resume = io.StringIO()
+    with create_pipe_input() as pipe, create_app_session(input=pipe, output=DummyOutput()):
+        ui_resume = TerminalUI(console=Console(file=output_resume, color_system=None, width=240))
+        loop_resume = AgentLoop(
+            provider=MockModelAdapter([]),
+            store=reopened,
+            registry=ToolRegistry([]),
+            gatekeeper=Gatekeeper(cfg.policy),
+            workspace=workspace,
+            config=cfg,
+        )
+        pipe.send_text("/exit\r")
+        await ui_resume.run(loop_resume, resumed=True)
+
+    resumed_text = output_resume.getvalue()
+    assert str(ws_rule.resolve()) in resumed_text
+    assert "Rule file truncated:" not in resumed_text
+
+
+

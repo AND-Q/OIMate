@@ -18,10 +18,12 @@ from oimate.core.compaction import (
 from oimate.core.context import (
     DEFAULT_SYSTEM_PROMPT,
     build_runtime_context,
+    compose_system_prompt,
     compute_prefix_hash,
     project_messages,
     tool_specs_from_registry,
 )
+from oimate.core.rules import RulesLoadResult, load_rules
 from oimate.policy.doom_loop import DoomLoopDetector
 from oimate.policy.gatekeeper import Gatekeeper
 from oimate.policy.read_tracking import FileReadTracker, snapshot_written_file
@@ -129,6 +131,7 @@ class CompactionNoticeEvent:
     tokens_before: int
     tokens_after: int
     reason: str = ""
+    warnings: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -140,6 +143,7 @@ class CompactionOutcome:
     tokens_after: int = 0
     reason: str = ""
     not_shorter: bool = False
+    warnings: tuple[str, ...] = ()
 
 
 HarnessEvent = (
@@ -180,26 +184,53 @@ class AgentLoop:
         self._tool_specs = tool_specs_from_registry(registry)
         # 追踪本会话已读/已写文件版本，新建会话为空，resume 时从历史事件重放还原
         self._read_tracker = FileReadTracker.from_events(store.events)
+        # 记录最近一次从磁盘加载规则（新会话启动或压缩重载）产生的告警，供 UI 提示
+        self._last_rule_warnings: tuple[str, ...] = ()
+
+    @property
+    def rule_warnings(self) -> tuple[str, ...]:
+        """返回最近一次规则加载产生的截断或读取跳过告警"""
+        return self._last_rule_warnings
+
+    def active_rule_files(self) -> list[str]:
+        """返回当前会话实际生效并冻结的规则文件路径列表（优先取最新压缩点）"""
+        for ev in reversed(self.store.events):
+            if isinstance(ev, CompactionEvent):
+                return list(ev.rule_files)
+            if isinstance(ev, SessionStartEvent):
+                return list(ev.rule_files)
+        return []
+
+    def _build_system_prompt(self) -> tuple[str, RulesLoadResult]:
+        """从磁盘读取全局与工作区 AGENTS.md，与基础系统提示词拼装成完整提示词"""
+        rules_result = load_rules(
+            oimate_home=self.config.oimate_home,
+            workspace=self.workspace,
+        )
+        system_prompt = compose_system_prompt(self._base_system_prompt, rules_result)
+        return system_prompt, rules_result
 
     def ensure_started(self) -> SessionStartEvent:
-        """如果是新会话，先写入第一条 session_start 事件记录元信息"""
+        """如果是新会话，先读取规则并写入第一条 session_start 事件冻结元信息"""
         existing = self.store.events
-        # 如果已经有 session_start 事件，直接返回第一条
+        # 如果已经有 session_start 事件，直接返回第一条（resume 不重新读磁盘规则）
         if existing:
             first = existing[0]
             assert isinstance(first, SessionStartEvent)
             return first
-        
-        # 否则创建新的 session_start 事件，写入会话元信息
-        prefix_hash = compute_prefix_hash(self._base_system_prompt, self._tool_specs)
+
+        system_prompt, rules_result = self._build_system_prompt()
+        self._last_rule_warnings = rules_result.warnings
+        prefix_hash = compute_prefix_hash(system_prompt, self._tool_specs)
         event = SessionStartEvent(
             sequence=self.store.next_sequence(),
             session_id=self.store.session_id,
             workspace=str(self.workspace),
             model=self.provider.model,
-            system_prompt=self._base_system_prompt,
+            system_prompt=system_prompt,
             prefix_hash=prefix_hash,
             tool_names=self.registry.names(),
+            rule_files=rules_result.rule_files,
         )
         self.store.append(event)
 
@@ -277,7 +308,8 @@ class AgentLoop:
                 tokens_before,
             )
 
-        system_prompt = self._base_system_prompt
+        # 压缩时重新读取磁盘上的全局与工作区 AGENTS.md，冻结为新的压缩点系统提示词
+        system_prompt, rules_result = self._build_system_prompt()
         prefix_hash = compute_prefix_hash(system_prompt, self._tool_specs)
         candidate = CompactionEvent(
             sequence=self.store.next_sequence(),
@@ -285,6 +317,7 @@ class AgentLoop:
             compacted_through_sequence=plan.compacted_through_sequence,
             system_prompt=system_prompt,
             prefix_hash=prefix_hash,
+            rule_files=rules_result.rule_files,
             tokens_before=tokens_before,
             tokens_after=0,
         )
@@ -300,10 +333,12 @@ class AgentLoop:
             )
 
         self.store.append(candidate.model_copy(update={"tokens_after": tokens_after}))
+        self._last_rule_warnings = rules_result.warnings
         return CompactionOutcome(
             status="compacted",
             tokens_before=tokens_before,
             tokens_after=tokens_after,
+            warnings=rules_result.warnings,
         )
 
     async def run_turn(self, user_text: str) -> AsyncIterator[HarnessEvent]:
@@ -348,6 +383,7 @@ class AgentLoop:
                         status="compacted",
                         tokens_before=outcome.tokens_before,
                         tokens_after=outcome.tokens_after,
+                        warnings=outcome.warnings,
                     )
                     messages = project_messages(self.store.events)
                 elif outcome.status == "failed":

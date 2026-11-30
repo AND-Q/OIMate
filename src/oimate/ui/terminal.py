@@ -99,18 +99,25 @@ class TerminalUI:
             session_mode = f"agent ({', '.join(start_ev.tool_names)})"
         else:
             session_mode = "chat (no tools)"
+        rule_files = loop.active_rule_files()
+        rules_label = (
+            escape_markup(", ".join(rule_files)) if rule_files else "[dim]none[/dim]"
+        )
         self.console.print(
             Panel(
                 f"[bold]OIMate[/bold]  ({mode_label})\n"
                 f"Session:   [cyan]{start_ev.session_id}[/cyan]\n"
                 f"Mode:      {session_mode}\n"
                 f"Model:     [green]{loop.provider.model}[/green]\n"
-                f"Workspace: {loop.workspace}\n"
+                f"Workspace: {escape_markup(str(loop.workspace))}\n"
+                f"Rules:     {rules_label}\n"
                 f"Prefix:    [dim]{start_ev.prefix_hash}[/dim]\n"
                 f"Commands:  [dim]/help  /usage  /compact  /exit[/dim]",
                 border_style="blue",
             )
         )
+        for warning in loop.rule_warnings:
+            self.console.print(f"[yellow]⚠ {escape_markup(warning)}[/yellow]")
 
         if resumed:
             self._print_resume_summary(loop)
@@ -188,6 +195,8 @@ class TerminalUI:
                     f"[cyan]Context compacted:[/cyan] "
                     f"~{outcome.tokens_before:,} → ~{outcome.tokens_after:,} tokens"
                 )
+                for warning in outcome.warnings:
+                    self.console.print(f"[yellow]⚠ {escape_markup(warning)}[/yellow]")
             elif outcome.status == "skipped":
                 self.console.print(f"[dim]{escape_markup(outcome.reason)}[/dim]")
             else:
@@ -250,6 +259,8 @@ class TerminalUI:
                         f"[dim]⟳ Context compacted "
                         f"(~{event.tokens_before:,} → ~{event.tokens_after:,} tokens)[/dim]"
                     )
+                    for warning in event.warnings:
+                        self.console.print(f"[yellow]⚠ {escape_markup(warning)}[/yellow]")
                 else:
                     self.console.print(f"[yellow]⟳ {escape_markup(event.reason)}[/yellow]")
             elif isinstance(event, TurnErrorEvent):

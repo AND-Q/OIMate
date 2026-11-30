@@ -40,6 +40,8 @@ class SessionStartEvent(_BaseEvent):
     # 系统提示词与工具定义的短哈希，用来确认请求前缀没有变化
     prefix_hash: str
     tool_names: list[str] = Field(default_factory=list)
+    # 会话启动时已加载并冻结的规则文件路径列表，供恢复与回放展示
+    rule_files: list[str] = Field(default_factory=list)
 
 
 class UserMessageEvent(_BaseEvent):
@@ -103,6 +105,8 @@ class CompactionEvent(_BaseEvent):
     compacted_through_sequence: int
     system_prompt: str
     prefix_hash: str
+    # 本次压缩重新加载并冻结的规则文件路径列表
+    rule_files: list[str] = Field(default_factory=list)
     tokens_before: int = 0
     tokens_after: int = 0
 

@@ -928,6 +928,88 @@ async def test_todo_write_survives_compaction_keeps_prefix_stable_and_clears_whe
     assert "<active_todos>" not in after_cmp2[1].content
 
 
+async def test_rules_frozen_mid_session_preserved_on_resume_and_reloaded_on_compact(
+    tmp_path: Path,
+) -> None:
+    """AGENTS.md 在会话启动时冻结、中途与 resume 不变、压缩时重新读取（chat 模式同理）"""
+    workspace = tmp_path / "ws"
+    workspace.mkdir()
+    cfg = _make_config(tmp_path)
+    cfg.oimate_home.mkdir(parents=True, exist_ok=True)
+
+    global_rule = cfg.oimate_home / "AGENTS.md"
+    ws_rule = workspace / "AGENTS.md"
+    global_rule.write_text("GLOBAL_RULE_V1", encoding="utf-8")
+    ws_rule.write_text("WORKSPACE_RULE_V1", encoding="utf-8")
+
+    store = SessionStore.create(cfg.sessions_dir, session_id="rules-lifecycle")
+    provider = MockModelAdapter(
+        [
+            MockTurn(content="第一轮较长的助手回复内容，用于让后续手动压缩确实缩短上下文" * 15),
+            MockTurn(content="第二轮较长的助手回复内容，用于验证会话中途不重读磁盘规则" * 15),
+        ]
+    )
+    loop = AgentLoop(
+        provider=provider,
+        store=store,
+        registry=ToolRegistry([]),
+        gatekeeper=Gatekeeper(cfg.policy),
+        workspace=workspace,
+        config=cfg,
+    )
+
+    _ = [ev async for ev in loop.run_turn("第一轮提问")]
+    start_ev = store.events[0]
+    assert isinstance(start_ev, SessionStartEvent)
+    assert start_ev.rule_files == [str(global_rule.resolve()), str(ws_rule.resolve())]
+    assert loop.active_rule_files() == start_ev.rule_files
+    sys_turn1 = provider.recorded_requests[0].messages[0].content
+    assert "GLOBAL_RULE_V1" in sys_turn1
+    assert "WORKSPACE_RULE_V1" in sys_turn1
+
+    # 会话中途修改磁盘上的 AGENTS.md，第 2 轮必须沿用冻结的系统提示词与 prefix_hash
+    ws_rule.write_text("WORKSPACE_RULE_V2", encoding="utf-8")
+    _ = [ev async for ev in loop.run_turn("第二轮提问")]
+    sys_turn2 = provider.recorded_requests[1].messages[0].content
+    assert sys_turn2 == sys_turn1
+    assert "WORKSPACE_RULE_V2" not in sys_turn2
+
+    # resume 恢复后同样不重读磁盘，继续使用冻结的规则与 rule_files
+    reopened = SessionStore.open(cfg.sessions_dir, store.session_id)
+    provider2 = MockModelAdapter(
+        [
+            MockTurn(content="第三轮恢复后的助手回复内容" * 12),
+            MockTurn(content="## 摘要\n- 前三轮已完成"),
+            MockTurn(content="第四轮已按新规则执行"),
+        ]
+    )
+    loop2 = AgentLoop(
+        provider=provider2,
+        store=reopened,
+        registry=ToolRegistry([]),
+        gatekeeper=Gatekeeper(cfg.policy),
+        workspace=workspace,
+        config=cfg,
+    )
+    assert loop2.active_rule_files() == start_ev.rule_files
+    _ = [ev async for ev in loop2.run_turn("第三轮提问")]
+    assert provider2.recorded_requests[0].messages[0].content == sys_turn1
+
+    # 压缩时重新读取磁盘，新的 WORKSPACE_RULE_V2 进入 CompactionEvent 并生效
+    outcome = await loop2.compact(manual=True)
+    assert outcome.status == "compacted"
+    comp_ev = [ev for ev in reopened.events if isinstance(ev, CompactionEvent)][-1]
+    assert "WORKSPACE_RULE_V2" in comp_ev.system_prompt
+    assert "WORKSPACE_RULE_V1" not in comp_ev.system_prompt
+    assert comp_ev.prefix_hash != start_ev.prefix_hash
+    assert comp_ev.rule_files == [str(global_rule.resolve()), str(ws_rule.resolve())]
+
+    _ = [ev async for ev in loop2.run_turn("第四轮提问")]
+    sys_turn4 = provider2.recorded_requests[-1].messages[0].content
+    assert "WORKSPACE_RULE_V2" in sys_turn4
+    assert "GLOBAL_RULE_V1" in sys_turn4
+
+
 def test_layer_dependency_boundaries() -> None:
     """检查各层依赖边界：L1 不能依赖 L0/L2/L3；L2 不能导入 ui、rich 或 prompt_toolkit"""
     src_root = Path(__file__).resolve().parent.parent / "src" / "oimate"
