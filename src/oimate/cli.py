@@ -89,8 +89,13 @@ def build_session_setup(
 _COMMON_FLAGS = ("model", "base_url", "api_key_env", "workspace")
 
 
-def _add_common_flags(parser: argparse.ArgumentParser, *, top_level: bool = False) -> None:
-    """给解析器添加 --model、--base-url、--api-key-env、--workspace 四个通用参数
+def _add_common_flags(
+    parser: argparse.ArgumentParser,
+    *,
+    top_level: bool = False,
+    include_workspace: bool = True,
+) -> None:
+    """给解析器添加 --model、--base-url、--api-key-env 及可选 --workspace 通用参数
 
     主命令上的参数存到 top_ 前缀的属性里，用来发现写在子命令前面的情况
     """
@@ -113,14 +118,15 @@ def _add_common_flags(parser: argparse.ArgumentParser, *, top_level: bool = Fals
         metavar="API_KEY_ENV",
         help="Environment variable name holding the API key (default: OPENAI_API_KEY).",
     )
-    parser.add_argument(
-        "--workspace",
-        dest=f"{prefix}workspace",
-        metavar="WORKSPACE",
-        type=Path,
-        default=None,
-        help="Workspace root directory (default: current working directory).",
-    )
+    if include_workspace:
+        parser.add_argument(
+            "--workspace",
+            dest=f"{prefix}workspace",
+            metavar="WORKSPACE",
+            type=Path,
+            default=None,
+            help="Workspace root directory (default: current working directory).",
+        )
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -172,7 +178,7 @@ def build_parser() -> argparse.ArgumentParser:
         "eval",
         help="Run deterministic benchmark tasks in isolated temporary workspaces.",
     )
-    _add_common_flags(eval_p)
+    _add_common_flags(eval_p, include_workspace=False)
     eval_p.add_argument(
         "--tasks",
         default=None,

@@ -457,6 +457,7 @@ def test_eval_cli_argument_validation() -> None:
         ["eval", "--runs", "0"],
         ["eval", "--tasks", "unknown_task"],
         ["eval", "--input-price", "-1"],
+        ["eval", "--workspace", "/tmp"],
     ):
         with pytest.raises(SystemExit) as exc_info:
             cli.parse_args(bad_argv)
