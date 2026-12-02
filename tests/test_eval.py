@@ -14,7 +14,9 @@ from oimate.cli import build_default_registry
 from oimate.config import Config, PolicyConfig
 from oimate.eval import (
     BUILTIN_EVAL_TASKS,
+    EVAL_TASK_MAP,
     FIXTURE_PAGES,
+    EvalContext,
     EvalRunResult,
     estimate_cost_usd,
     resolve_pricing,
@@ -31,6 +33,7 @@ from oimate.providers.base import (
     ToolCall,
     ToolSpec,
 )
+from oimate.session.events import ToolResultEvent
 from oimate.tools.base import ToolRegistry
 from oimate.tools.web import WebFetchTool
 from oimate.ui.terminal import render_eval_report
@@ -396,3 +399,44 @@ def test_pricing_resolution_and_cost_estimation() -> None:
     )
     assert p_custom is not None
     assert estimate_cost_usd(usage, p_custom) == 3.25
+
+
+def test_local_web_research_verify_tolerates_whitespace_in_metrics(tmp_path: Path) -> None:
+    """数值与单位间带空格（如 18 ms、87.5 %）应判定通过，真实缺漏关键事实仍判定失败"""
+    ws = tmp_path / "ws"
+    home = tmp_path / "home"
+    ws.mkdir()
+    home.mkdir()
+    ctx = EvalContext(workspace=ws, oimate_home=home, web_base_url="http://127.0.0.1:18080")
+    task = EVAL_TASK_MAP["local_web_research"]
+    events = [
+        ToolResultEvent(
+            sequence=1,
+            call_id="w1",
+            tool_name="web_fetch",
+            content="ok",
+            status="ok",
+            is_error=False,
+        )
+    ]
+
+    (ws / "brief.md").write_text(
+        "# Project Nebula\n"
+        "- Version: v2.4.1 (2026-10-15)\n"
+        "- P99 latency: **18 ms**\n"
+        "- Cache hit rate: 87.5 %\n"
+        "- Sources: http://127.0.0.1:18080/overview.html, http://127.0.0.1:18080/benchmarks.html\n",
+        encoding="utf-8",
+    )
+    passed, reason = task.verify(ctx, events)
+    assert passed and reason == "ok"
+
+    (ws / "brief.md").write_text(
+        "# Project Nebula\n"
+        "- Version: v2.4.1 (2026-10-15)\n"
+        "- Cache hit rate: 87.5%\n"
+        "- Sources: /overview.html, /benchmarks.html\n",
+        encoding="utf-8",
+    )
+    passed_missing, reason_missing = task.verify(ctx, events)
+    assert not passed_missing and "18ms" in reason_missing
