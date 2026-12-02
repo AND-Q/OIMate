@@ -213,6 +213,11 @@ def build_parser() -> argparse.ArgumentParser:
         metavar="USD",
         help="Override output price in USD per 1M tokens.",
     )
+    eval_p.add_argument(
+        "--keep-failed",
+        action="store_true",
+        help="Preserve workspace and session trace directories in temp storage for failed runs.",
+    )
 
     return parser
 
@@ -345,6 +350,7 @@ async def _run_async(args: argparse.Namespace) -> int:
             provider_factory=_make_provider,
             registry_factory=build_default_registry,
             pricing=pricing,
+            keep_failed=args.keep_failed,
             on_run_complete=_on_progress,
         )
         render_eval_report(console, report)

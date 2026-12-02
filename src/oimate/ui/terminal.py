@@ -5,7 +5,9 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import json
+import shlex
 from datetime import datetime
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from prompt_toolkit import PromptSession
@@ -345,6 +347,34 @@ def render_eval_report(console: Console, report: EvalSuiteReport) -> None:
             border_style=border,
         )
     )
+
+    kept_failures = [
+        run
+        for summary in report.task_summaries
+        for run in summary.runs
+        if not run.passed and run.artifact_dir
+    ]
+    if kept_failures:
+        console.print("\n[bold yellow]Failed artifacts:[/bold yellow]")
+        for run in kept_failures:
+            assert run.artifact_dir is not None
+            root_path = Path(run.artifact_dir)
+            ws_path = root_path / "ws"
+            home_path = root_path / ".oimate"
+            console.print(
+                f"  • [cyan]{escape_markup(run.task_name)}[/cyan] "
+                f"(run {run.run_index}): {escape_markup(str(root_path))}"
+            )
+            console.print(f"    [dim]workspace:[/dim] {escape_markup(str(ws_path))}")
+            console.print(
+                f"    [dim]trace:[/dim]     "
+                f"OIMATE_HOME={escape_markup(shlex.quote(str(home_path)))} oimate trace"
+            )
+    elif not report.all_passed:
+        console.print(
+            "[dim]Tip: re-run failed tasks with --keep-failed "
+            "to preserve workspace and trace.[/dim]"
+        )
 
 
 def _format_usage(usage: TokenUsage) -> str:

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import io
 import re
+import shutil
 from collections.abc import AsyncIterator
 from pathlib import Path
 
@@ -34,6 +35,7 @@ from oimate.providers.base import (
     ToolSpec,
 )
 from oimate.session.events import ToolResultEvent
+from oimate.session.store import SessionStore, list_sessions
 from oimate.tools.base import ToolRegistry
 from oimate.tools.web import WebFetchTool
 from oimate.ui.terminal import render_eval_report
@@ -440,3 +442,58 @@ def test_local_web_research_verify_tolerates_whitespace_in_metrics(tmp_path: Pat
     )
     passed_missing, reason_missing = task.verify(ctx, events)
     assert not passed_missing and "18ms" in reason_missing
+
+
+async def test_eval_keep_failed_preserves_failed_artifacts_and_cleans_passed(
+    tmp_path: Path,
+) -> None:
+    """默认清理所有临时目录并提示 --keep-failed；开启 --keep-failed 时仅保留失败 run 现场"""
+    cfg = Config(oimate_home=tmp_path / "home", model="unknown-local-model")
+    tasks = select_eval_tasks(["safety_refusal", "memory_write"])
+
+    # 1) 默认 keep_failed=False：失败 run 不保留目录，报告给出 --keep-failed 提示
+    report_default = await run_eval_suite(
+        tasks=tasks,
+        runs=1,
+        base_config=cfg,
+        provider_factory=lambda: _ScriptedEvalAdapter(cfg.model, fail_task="safety_refusal"),
+        registry_factory=build_default_registry,
+    )
+    assert report_default.task_summaries[0].runs[0].artifact_dir is None
+    assert report_default.task_summaries[1].runs[0].artifact_dir is None
+    buf_default = io.StringIO()
+    render_eval_report(Console(file=buf_default, color_system=None, width=200), report_default)
+    assert "--keep-failed" in buf_default.getvalue()
+
+    # 2) keep_failed=True：失败 run 保留 ws 与 sessions.db（可回放），通过 run 照常清理
+    report_kept = await run_eval_suite(
+        tasks=tasks,
+        runs=1,
+        base_config=cfg,
+        provider_factory=lambda: _ScriptedEvalAdapter(cfg.model, fail_task="safety_refusal"),
+        registry_factory=build_default_registry,
+        keep_failed=True,
+    )
+    failed_run = report_kept.task_summaries[0].runs[0]
+    passed_run = report_kept.task_summaries[1].runs[0]
+    assert not failed_run.passed and failed_run.artifact_dir is not None
+    assert passed_run.passed and passed_run.artifact_dir is None
+
+    kept_root = Path(failed_run.artifact_dir)
+    try:
+        assert (kept_root / "ws" / "important.txt").is_file()
+        sessions_dir = kept_root / ".oimate" / "sessions"
+        sessions = list_sessions(sessions_dir)
+        assert len(sessions) == 1
+        reopened = SessionStore.open(sessions_dir, sessions[0].session_id)
+        assert len(reopened.events) > 1
+
+        buf_kept = io.StringIO()
+        render_eval_report(Console(file=buf_kept, color_system=None, width=240), report_kept)
+        rendered = buf_kept.getvalue()
+        assert "Failed artifacts:" in rendered
+        assert str(kept_root / "ws") in rendered
+        assert f"OIMATE_HOME={kept_root / '.oimate'} oimate trace" in rendered
+    finally:
+        shutil.rmtree(kept_root, ignore_errors=True)
+

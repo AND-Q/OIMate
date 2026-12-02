@@ -452,6 +452,10 @@ def test_eval_cli_argument_validation() -> None:
     assert args.runs == 3
     assert args.input_price == 0.5
     assert args.output_price == 1.5
+    assert args.keep_failed is False
+
+    args_keep = cli.parse_args(["eval", "--keep-failed"])
+    assert args_keep.keep_failed is True
 
     for bad_argv in (
         ["eval", "--runs", "0"],

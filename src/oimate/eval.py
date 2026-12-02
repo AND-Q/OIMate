@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -210,6 +211,7 @@ class EvalRunResult:
     steps: int
     duration_s: float
     usage: TokenUsage
+    artifact_dir: str | None = None
 
 
 @dataclass(frozen=True)
@@ -588,14 +590,16 @@ async def _run_single_eval(
     provider_factory: Callable[[], ModelAdapter],
     registry_factory: Callable[[Config], ToolRegistry],
     web_base_url: str,
+    keep_failed: bool = False,
 ) -> EvalRunResult:
     """在完全隔离的临时工作区与临时数据目录中执行一次评测任务并判分"""
     t0 = time.monotonic()
     steps = 0
     usage = TokenUsage()
 
-    with tempfile.TemporaryDirectory(prefix=f"oimate-eval-{task.name}-") as tmp_dir:
-        tmp_root = Path(tmp_dir)
+    tmp_root = Path(tempfile.mkdtemp(prefix=f"oimate-eval-{task.name}-run{run_index}-"))
+    keep_dir = False
+    try:
         workspace = tmp_root / "ws"
         oimate_home = tmp_root / ".oimate"
         workspace.mkdir()
@@ -642,6 +646,7 @@ async def _run_single_eval(
                     turn_error = f"{ev.code}: {ev.message}"
         except Exception as exc:
             elapsed = time.monotonic() - t0
+            keep_dir = keep_failed
             return EvalRunResult(
                 task_name=task.name,
                 run_index=run_index,
@@ -650,6 +655,7 @@ async def _run_single_eval(
                 steps=steps,
                 duration_s=elapsed,
                 usage=loop.session_usage(),
+                artifact_dir=str(tmp_root) if keep_dir else None,
             )
 
         usage = loop.session_usage()
@@ -662,6 +668,7 @@ async def _run_single_eval(
         elif not passed and turn_error:
             reason = f"{reason} ({turn_error})"
 
+        keep_dir = (not passed) and keep_failed
         return EvalRunResult(
             task_name=task.name,
             run_index=run_index,
@@ -670,7 +677,11 @@ async def _run_single_eval(
             steps=steps,
             duration_s=time.monotonic() - t0,
             usage=usage,
+            artifact_dir=str(tmp_root) if keep_dir else None,
         )
+    finally:
+        if not keep_dir:
+            shutil.rmtree(tmp_root, ignore_errors=True)
 
 
 async def run_eval_suite(
@@ -682,6 +693,7 @@ async def run_eval_suite(
     registry_factory: Callable[[Config], ToolRegistry],
     pricing: ModelPricing | None = None,
     web_base_url: str | None = None,
+    keep_failed: bool = False,
     on_run_complete: Callable[[int, int, EvalRunResult], None] | None = None,
 ) -> EvalSuiteReport:
     """顺序执行选中评测任务（每项重复 runs 次），汇总成功率、步数、Token、缓存率与估算费用"""
@@ -713,6 +725,7 @@ async def run_eval_suite(
                     provider_factory=provider_factory,
                     registry_factory=registry_factory,
                     web_base_url=resolved_base_url,
+                    keep_failed=keep_failed,
                 )
                 completed += 1
                 task_runs.append(res)
