@@ -32,6 +32,7 @@ from oimate.ui.terminal import (
     _format_approval_body,
     _format_tool_start_args,
     _preview_text,
+    _ThinkingStreamRenderer,
 )
 from tests.mock_provider import MockModelAdapter, MockTurn
 
@@ -675,6 +676,82 @@ async def test_terminal_collapses_thinking_before_tool_call_and_in_non_tty(tmp_p
     assert "(40 chars)" in rendered
     assert rendered.index("▸ Thought for ") < rendered.index("⚙ shell")
     assert "All done." in rendered
+
+
+def test_stream_renderers_handle_dumb_terminal_whitespace_and_no_highlight(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """回归验证：哑终端不重复刷屏、纯空白增量不打幽灵空行、思考摘要数字不高亮跳色"""
+    # 1) TERM=dumb 下逐词流式提交：Markdown 不重复打印，thinking 不刷出中间帧
+    monkeypatch.setenv("TERM", "dumb")
+    dumb_buf = io.StringIO()
+    dumb_console = Console(
+        file=dumb_buf,
+        width=60,
+        height=20,
+        color_system=None,
+        force_terminal=True,
+        force_interactive=True,
+    )
+    assert dumb_console.is_dumb_terminal
+
+    md = MarkdownStreamRenderer(dumb_console, refresh_interval_s=0.0)
+    for tok in ["Para ", "**one**", "\n", "\n", "Para ", "*two*"]:
+        md.feed(tok)
+    md.finish()
+    dumb_out = dumb_buf.getvalue()
+    assert dumb_out.count("Para one") == 1
+    assert dumb_out.count("Para two") == 1
+
+    # 2) 纯空白增量（如模型调工具前吐出 "\n"）不打印幽灵空行
+    blank_buf = io.StringIO()
+    blank_console = Console(file=blank_buf, width=60, color_system=None, force_terminal=True)
+    md_blank = MarkdownStreamRenderer(blank_console, refresh_interval_s=0.0)
+    md_blank.feed("   \n  ")
+    md_blank.finish()
+    assert blank_buf.getvalue() == ""
+
+    # 3) TERM=dumb 下 thinking 不打印动态进度行；标准彩色模式下摘要数字不高亮成青色（36m）
+    think_dumb_buf = io.StringIO()
+    think_dumb_console = Console(
+        file=think_dumb_buf,
+        width=60,
+        color_system=None,
+        force_terminal=True,
+        force_interactive=True,
+    )
+    t_dumb = _ThinkingStreamRenderer(think_dumb_console, refresh_interval_s=0.0)
+    t_dumb.feed("abc")
+    t_dumb.feed("def")
+    t_dumb.finish()
+    assert "Thinking…" not in think_dumb_buf.getvalue()
+    assert think_dumb_buf.getvalue().count("▸ Thought for ") == 1
+
+    monkeypatch.setenv("TERM", "xterm-256color")
+    color_buf = io.StringIO()
+    color_console = Console(
+        file=color_buf, width=60, color_system="standard", force_terminal=False
+    )
+    t_color = _ThinkingStreamRenderer(color_console, refresh_interval_s=0.0)
+    t_color.feed("12345")
+    t_color.finish()
+    assert "36m" not in color_buf.getvalue()
+
+    # 4) memory 审批多行内容每行均带 +/- 前缀
+    mem_body = _format_approval_body(
+        ApprovalRequest(
+            call_id="m1",
+            tool_name="memory",
+            arguments={
+                "target": "agent",
+                "action": "replace",
+                "old_text": "line a\nline b",
+                "content": "line c\nline d",
+            },
+            reason="Always confirm.",
+        )
+    ).plain
+    assert "- line a\n- line b\n+ line c\n+ line d" in mem_body
 
 
 

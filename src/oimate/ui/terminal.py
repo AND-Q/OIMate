@@ -532,17 +532,13 @@ def _format_approval_body(req: ApprovalRequest) -> Text:
 
     if req.tool_name == "memory" and isinstance(args.get("action"), str):
         target = args.get("target", "")
-        body.append(f"Target: {target}  Action: {args['action']}", style="bold")
+        body.append(f"Target: {target}  Action: {args['action']}\n", style="bold")
         if isinstance(args.get("old_text"), str):
-            body.append(
-                "\n- " + _clip_lines(args["old_text"], max_lines=6, max_chars=400),
-                style="red",
-            )
+            _append_diff_lines(body, args["old_text"], prefix="-", style="red", max_lines=6)
         if isinstance(args.get("content"), str):
-            body.append(
-                "\n+ " + _clip_lines(args["content"], max_lines=6, max_chars=400),
-                style="green",
-            )
+            _append_diff_lines(body, args["content"], prefix="+", style="green", max_lines=6)
+        if body.plain.endswith("\n"):
+            body.right_crop(1)
         return body
 
     if (
@@ -573,6 +569,7 @@ class _ThinkingStreamRenderer:
 
     def __init__(self, console: Console, *, refresh_interval_s: float = 0.08) -> None:
         self._console = console
+        self._use_live = console.is_terminal and not console.is_dumb_terminal
         self._refresh_interval_s = refresh_interval_s
         self._active = False
         self._started_at = 0.0
@@ -596,7 +593,7 @@ class _ThinkingStreamRenderer:
             self._active = True
             self._started_at = now
             self._chars = len(delta)
-            if self._console.is_terminal:
+            if self._use_live:
                 self._console.print()
                 live = Live(
                     self._render_live(),
@@ -628,7 +625,8 @@ class _ThinkingStreamRenderer:
         self._chars = 0
         prefix = "" if had_live else "\n"
         self._console.print(
-            f"{prefix}[dim italic]▸ Thought for {elapsed:.1f}s ({chars:,} chars)[/dim italic]"
+            f"{prefix}[dim italic]▸ Thought for {elapsed:.1f}s ({chars:,} chars)[/dim italic]",
+            highlight=False,
         )
 
 

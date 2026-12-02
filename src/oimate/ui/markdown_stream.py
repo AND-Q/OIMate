@@ -127,17 +127,21 @@ class MarkdownStreamRenderer:
     ) -> None:
         self._console = console
         self._use_markdown = console.is_terminal
+        # 哑终端（TERM=dumb）无法回退光标擦除旧帧，仅按块提交 Markdown，不启用 Live 重绘
+        self._use_live = console.is_terminal and not console.is_dumb_terminal
         self._refresh_interval_s = refresh_interval_s
         self._started = False
+        self._printed_leading_blank = False
         self._committed_count = 0
         self._buffer = ""
         self._live: Live | None = None
         self._last_refresh = 0.0
 
-    @property
-    def active(self) -> bool:
-        """当前步骤是否已经接收过正文输出"""
-        return self._started
+    def _ensure_leading_blank(self) -> None:
+        """首次真正输出可见内容前打印前导空行，避免纯空白增量留下幽灵空行"""
+        if not self._printed_leading_blank:
+            self._console.print()
+            self._printed_leading_blank = True
 
     def _build_live_renderable(self, tail: str) -> RenderableType:
         """构造尾部 Live 预览对象；超大单块超出视口高度时仅预览末尾窗口，防光标错位"""
@@ -154,6 +158,7 @@ class MarkdownStreamRenderer:
         return OIMateMarkdown(tail)
 
     def _start_live(self, renderable: RenderableType) -> None:
+        self._ensure_leading_blank()
         live = Live(
             renderable,
             console=self._console,
@@ -171,10 +176,10 @@ class MarkdownStreamRenderer:
 
     def _commit_block(self, block: str) -> None:
         """将单个已完结的 Markdown 块永久打印到终端滚动历史，块之间保留一行间距"""
-        target = self._live.console if self._live is not None else self._console
+        self._ensure_leading_blank()
         if self._committed_count > 0:
-            target.print()
-        target.print(OIMateMarkdown(block))
+            self._console.print()
+        self._console.print(OIMateMarkdown(block))
         self._committed_count += 1
 
     def feed(self, delta: str) -> None:
@@ -188,34 +193,21 @@ class MarkdownStreamRenderer:
             self._console.print(delta, end="", markup=False)
             return
 
-        if not self._started:
-            self._console.print()
-            self._started = True
-
+        self._started = True
         self._buffer += delta
         committed, self._buffer = split_committed_markdown_blocks(self._buffer)
 
         if committed:
-            has_tail = bool(self._buffer.strip())
-            if self._live is not None:
-                # 先把 Live 目标更新为最新尾部再打印已提交块，避免旧预览闪现重影
-                self._live.update(self._build_live_renderable(self._buffer), refresh=False)
-                for block in committed:
-                    self._commit_block(block)
-                if has_tail:
-                    self._live.refresh()
-                    self._last_refresh = time.monotonic()
-                else:
-                    self._stop_live()
-            else:
-                for block in committed:
-                    self._commit_block(block)
-                if has_tail:
-                    self._start_live(self._build_live_renderable(self._buffer))
-                    self._last_refresh = time.monotonic()
+            # 提交块前先彻底停止并擦除临时预览，避免重复打印或重影
+            self._stop_live()
+            for block in committed:
+                self._commit_block(block)
+            if self._use_live and self._buffer.strip():
+                self._start_live(self._build_live_renderable(self._buffer))
+                self._last_refresh = time.monotonic()
             return
 
-        if not self._buffer.strip():
+        if not self._use_live or not self._buffer.strip():
             return
 
         now = time.monotonic()
@@ -241,4 +233,5 @@ class MarkdownStreamRenderer:
         self._started = False
         if remaining.strip():
             self._commit_block(remaining)
+        self._printed_leading_blank = False
         self._committed_count = 0
