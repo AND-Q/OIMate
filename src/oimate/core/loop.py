@@ -803,7 +803,7 @@ def _build_spilled_preview(content: str, artifact_path: Path, max_chars: int) ->
     marker_template = (
         "\n\n... [output truncated: {total} chars total, {omitted} chars omitted; "
         "full output saved to {path}. "
-        "Use read_file with start_line/end_line to inspect.] ...\n\n"
+        "Use grep or read_file (with start_line/end_line) to inspect.] ...\n\n"
     )
     probe_marker = marker_template.format(total=total, omitted=total, path=artifact_path)
     budget = max(0, max_chars - len(probe_marker))

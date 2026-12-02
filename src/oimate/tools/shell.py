@@ -22,7 +22,9 @@ class ShellTool:
     name: str = "shell"
     description: str = (
         "Run a shell command in the workspace working directory and return stdout, stderr, "
-        "and exit code."
+        "and exit code. Use this for running commands, builds, tests, git, or system "
+        "inspection; prefer read_file, glob, grep, edit_file, and write_file for file "
+        "operations."
     )
     risk_level: RiskLevel = "exec"
     parameters: dict[str, Any] = {
