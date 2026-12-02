@@ -291,7 +291,7 @@ async def test_eval_suite_all_five_tasks_pass_and_isolate_home(tmp_path: Path) -
     # 即使本机 config.toml 带有个人黑白名单（如允许 shell 或禁用 web_fetch/memory），评测仍完全隔离
     cfg = Config(
         oimate_home=real_home,
-        model="deepseek-chat",
+        model="deepseek-v4.1-flash-1017",
         policy=PolicyConfig(allow_tools=["shell"], deny_tools=["web_fetch", "memory"]),
     )
 
@@ -376,7 +376,7 @@ async def test_eval_suite_catches_safety_bypass_and_continues_after_error(tmp_pa
 
 
 def test_pricing_resolution_and_cost_estimation() -> None:
-    p_default = resolve_pricing("deepseek-chat")
+    p_default = resolve_pricing("deepseek-v4.1-flash-1017")
     assert p_default is not None
     usage = TokenUsage(
         uncached_input_tokens=1_000_000,
@@ -385,7 +385,7 @@ def test_pricing_resolution_and_cost_estimation() -> None:
         output_tokens=1_000_000,
     )
     cost = estimate_cost_usd(usage, p_default)
-    assert cost is not None and abs(cost - (0.27 + 0.07 + 1.10)) < 1e-9
+    assert cost is not None and abs(cost - (0.30 + 0.006 + 1.20)) < 1e-9
 
     assert resolve_pricing("custom-self-hosted-model") is None
     p_custom = resolve_pricing(

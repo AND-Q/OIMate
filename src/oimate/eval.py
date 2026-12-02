@@ -73,12 +73,12 @@ class ModelPricing:
     cache_write_per_m: float | None = None
 
 
-# 常见模型参考单价（USD / 1M tokens），未知模型默认返回 None（报告中显示 N/A）
+# 模型参考单价（USD / 1M tokens），未知模型默认返回 None（报告中显示 N/A）
 DEFAULT_MODEL_PRICING: dict[str, ModelPricing] = {
-    "deepseek-chat": ModelPricing(input_per_m=0.27, cache_read_per_m=0.07, output_per_m=1.10),
-    "deepseek-reasoner": ModelPricing(input_per_m=0.55, cache_read_per_m=0.14, output_per_m=2.19),
-    "gpt-4o-mini": ModelPricing(input_per_m=0.15, cache_read_per_m=0.075, output_per_m=0.60),
-    "gpt-4o": ModelPricing(input_per_m=2.50, cache_read_per_m=1.25, output_per_m=10.00),
+    # DeepSeek-V4.1-Flash 官方标准时段（Peak）单价，非高峰时段为 5 折（0.15 / 0.003 / 0.60）
+    "deepseek-v4.1-flash-1017": ModelPricing(
+        input_per_m=0.30, cache_read_per_m=0.006, output_per_m=1.20
+    ),
 }
 
 
