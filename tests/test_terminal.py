@@ -22,6 +22,11 @@ from oimate.tools.base import ToolRegistry
 from oimate.tools.shell import ShellTool
 from oimate.tools.skills import LoadSkillTool, render_skill_markdown
 from oimate.tools.web import wrap_untrusted_content
+from oimate.ui.markdown_stream import (
+    MarkdownStreamRenderer,
+    OIMateMarkdown,
+    split_committed_markdown_blocks,
+)
 from oimate.ui.terminal import (
     TerminalUI,
     _format_approval_body,
@@ -467,6 +472,156 @@ async def test_terminal_shows_spilled_artifact_path_on_tool_finish(tmp_path: Pat
     rendered = output.getvalue()
     assert "spilled → " in rendered
     assert "call_spill_1.txt" in rendered
+
+
+def test_split_committed_markdown_blocks_respects_fences_and_tables() -> None:
+    """块切分应在围栏外空行和闭合围栏处提交，绝不劈开代码块内空行或未完结表格"""
+    buf = (
+        "# 标题\n\n"
+        "```python\n"
+        "def add(a, b):\n"
+        "\n"
+        "    return a + b\n"
+        "```\n"
+        "| Col1 | Col2 |\n"
+        "|---|---|\n"
+        "| v1 | v2 |\n\n"
+        "正在输入的段落"
+    )
+    committed, tail = split_committed_markdown_blocks(buf)
+    assert len(committed) == 3
+    assert committed[0] == "# 标题"
+    assert "def add(a, b):\n\n    return a + b" in committed[1]
+    assert committed[2].startswith("| Col1 | Col2 |")
+    assert tail == "正在输入的段落"
+
+    # 未闭合的代码块即使内部有空行也不应提前切分
+    unclosed = "```python\nx = 1\n\ny = 2\n"
+    committed2, tail2 = split_committed_markdown_blocks(unclosed)
+    assert committed2 == []
+    assert tail2 == unclosed
+
+
+def test_oimate_markdown_wraps_narrow_tables_and_shows_link_urls() -> None:
+    """窄终端下表格长文本应完整折行不被省略号截断，链接应保留可见 URL，标题左对齐"""
+    md = (
+        "# 左对齐标题\n\n"
+        "查看 [文档](https://example.com/docs) 与 **粗体**。\n\n"
+        "| 列一 | 列二 |\n"
+        "|---|---|\n"
+        "| 12345678901234567890 | 很长的一段中文表格内容用于测试自动换行 |\n"
+    )
+    buf = io.StringIO()
+    console = Console(file=buf, width=44, color_system=None)
+    console.print(OIMateMarkdown(md))
+    rendered = buf.getvalue()
+
+    assert "…" not in rendered
+    assert "https://example.com/docs" in rendered
+    assert "**" not in rendered
+    # 合并折行后应保留完整中文与数字内容，无截断丢失
+    compact = "".join(rendered.split())
+    assert "12345678901234567890" in compact
+    assert "很长的一段中文表格内容用于测试自动换行" in compact
+    # 一级标题靠左而非居中
+    first_nonempty = next(line for line in rendered.splitlines() if line.strip())
+    assert first_nonempty.startswith("左对齐标题")
+
+
+def test_markdown_stream_renderer_tty_vs_non_tty_and_tall_block_preview() -> None:
+    """交互式 TTY 渲染 Markdown 且不裸露符号；非 TTY 直通原样文本；超视口单块预览不报错"""
+    chunks = [
+        "## 结论\n\n",
+        "这是 **加粗** 和 [链接](https://example.com)。\n\n",
+        "```python\n",
+        "print('hello')\n",
+        "```\n",
+        "尾段文本",
+    ]
+
+    # 1) 交互式终端（force_terminal=True）：Markdown 样式生效，不再裸露 ** 与 ##
+    tty_buf = io.StringIO()
+    tty_console = Console(
+        file=tty_buf, width=60, height=20, color_system=None, force_terminal=True
+    )
+    tty_renderer = MarkdownStreamRenderer(tty_console, refresh_interval_s=0.0)
+    for chunk in chunks:
+        tty_renderer.feed(chunk)
+    tty_renderer.finish()
+    tty_out = tty_buf.getvalue()
+    assert "##" not in tty_out
+    assert "**" not in tty_out
+    assert "加粗" in tty_out
+    assert "https://example.com" in tty_out
+    assert "print('hello')" in tty_out
+    assert "尾段文本" in tty_out
+
+    # 2) 非交互式输出（is_terminal=False）：直通原始文本，零 ANSI 逃逸序列
+    pipe_buf = io.StringIO()
+    pipe_console = Console(file=pipe_buf, width=60, color_system=None, force_terminal=False)
+    pipe_renderer = MarkdownStreamRenderer(pipe_console)
+    for chunk in chunks:
+        pipe_renderer.feed(chunk)
+    pipe_renderer.finish()
+    pipe_out = pipe_buf.getvalue()
+    assert "\x1b[" not in pipe_out
+    assert "**加粗**" in pipe_out
+    assert "尾段文本" in pipe_out
+
+    # 3) 超出视口高度的未闭合大代码块：预览窗口裁剪，finish 后完整提交
+    tall_buf = io.StringIO()
+    tall_console = Console(
+        file=tall_buf, width=60, height=12, color_system=None, force_terminal=True
+    )
+    tall_renderer = MarkdownStreamRenderer(tall_console, refresh_interval_s=0.0)
+    tall_code = "```python\n" + "".join(f"x_{i} = {i}\n" for i in range(30)) + "```\n"
+    tall_renderer.feed(tall_code[:120])
+    tall_renderer.feed(tall_code[120:])
+    tall_renderer.finish()
+    tall_out = tall_buf.getvalue()
+    assert "x_0 = 0" in tall_out
+    assert "x_29 = 29" in tall_out
+
+
+async def test_terminal_ui_renders_markdown_in_tty_and_preserves_thinking(tmp_path: Path) -> None:
+    """端到端验证：交互式终端里 thinking 区与 Markdown 正文共存且互不干扰"""
+    workspace = tmp_path / "ws"
+    workspace.mkdir()
+    cfg = Config(oimate_home=tmp_path / ".oimate")
+    store = SessionStore.create(cfg.sessions_dir, session_id="md-stream-ui")
+    provider = MockModelAdapter(
+        [
+            MockTurn(
+                reasoning="先思考一下要点",
+                content="## 摘要\n\n这是 **重点** 结论，详见 [主页](https://example.com)。",
+            )
+        ]
+    )
+    output = io.StringIO()
+
+    with create_pipe_input() as pipe, create_app_session(input=pipe, output=DummyOutput()):
+        ui = TerminalUI(
+            console=Console(file=output, width=80, color_system=None, force_terminal=True)
+        )
+        loop = AgentLoop(
+            provider=provider,
+            store=store,
+            registry=ToolRegistry([]),
+            gatekeeper=Gatekeeper(cfg.policy),
+            workspace=workspace,
+            config=cfg,
+        )
+        pipe.send_text("总结一下\r/exit\r")
+        await ui.run(loop)
+
+    rendered = output.getvalue()
+    assert "thinking:" in rendered
+    assert "先思考一下要点" in rendered
+    assert "重点" in rendered
+    assert "https://example.com" in rendered
+    assert "**重点**" not in rendered
+    assert "## 摘要" not in rendered
+
 
 
 

@@ -43,6 +43,7 @@ from oimate.session.events import (
     UserMessageEvent,
 )
 from oimate.session.store import SessionSummary
+from oimate.ui.markdown_stream import MarkdownStreamRenderer
 
 if TYPE_CHECKING:
     from oimate.eval import EvalSuiteReport
@@ -733,66 +734,72 @@ class TerminalUI:
 
     async def _run_single_turn(self, loop: AgentLoop, user_text: str) -> None:
         """执行单轮对话，订阅 AgentLoop 的事件流并渲染到终端"""
-        in_reasoning = False # 标记当前是否处于助手思考输出阶段，便于换行与样式处理
-        printed_text = False # 标记当前是否已经打印过助手文本输出，便于换行处理
+        in_reasoning = False  # 标记当前是否处于助手思考输出阶段，便于换行与样式处理
+        md_stream = MarkdownStreamRenderer(self.console)
 
-        async for event in loop.run_turn(user_text):
-            if isinstance(event, ReasoningDeltaEvent):
-                if not in_reasoning:
-                    self.console.print("\n[dim italic]thinking:[/dim italic] ", end="")
-                    in_reasoning = True
-                self.console.print(event.text, style="dim italic", end="", markup=False)
-            elif isinstance(event, TextDeltaEvent):
-                if in_reasoning:
-                    self.console.print()
-                    in_reasoning = False
-                if not printed_text:
-                    self.console.print()
-                    printed_text = True
-                self.console.print(event.text, end="", markup=False)
-            elif isinstance(event, AssistantDoneEvent):
-                if in_reasoning or printed_text:
-                    self.console.print()
-                in_reasoning = False
-                printed_text = False
-            elif isinstance(event, ToolStartEvent):
-                args_summary = escape_markup(
-                    _format_tool_start_args(event.tool_name, event.arguments)
-                )
-                self.console.print(
-                    f"[bold cyan]⚙ {escape_markup(event.tool_name)}[/bold cyan] "
-                    f"[dim]{args_summary}[/dim]"
-                )
-            elif isinstance(event, ToolApprovalEvent):
-                if event.decision in ("deny", "ask_denied"):
-                    self.console.print(
-                        f"  [red]✗ {event.decision}: {escape_markup(event.reason)}[/red]"
+        try:
+            async for event in loop.run_turn(user_text):
+                if isinstance(event, ReasoningDeltaEvent):
+                    if not in_reasoning:
+                        self.console.print("\n[dim italic]thinking:[/dim italic] ", end="")
+                        in_reasoning = True
+                    self.console.print(event.text, style="dim italic", end="", markup=False)
+                elif isinstance(event, TextDeltaEvent):
+                    if in_reasoning:
+                        self.console.print()
+                        in_reasoning = False
+                    md_stream.feed(event.text)
+                elif isinstance(event, AssistantDoneEvent):
+                    if in_reasoning:
+                        self.console.print()
+                        in_reasoning = False
+                    md_stream.finish()
+                elif isinstance(event, ToolStartEvent):
+                    md_stream.finish()
+                    args_summary = escape_markup(
+                        _format_tool_start_args(event.tool_name, event.arguments)
                     )
-            elif isinstance(event, ToolFinishEvent):
-                style = "red" if event.is_error else "green"
-                spill_part = (
-                    f"  [dim]spilled → {escape_markup(event.artifact_path)}[/dim]"
-                    if event.artifact_path
-                    else ""
-                )
-                preview = escape_markup(_preview_text(event.content))
-                self.console.print(
-                    f"  [{style}]→ {event.status} ({event.duration_ms}ms)[/{style}]{spill_part}\n"
-                    f"[dim]{preview}[/dim]",
-                )
-            elif isinstance(event, CompactionNoticeEvent):
-                if event.status == "compacted":
                     self.console.print(
-                        f"[dim]⟳ Context compacted "
-                        f"(~{event.tokens_before:,} → ~{event.tokens_after:,} tokens)[/dim]"
+                        f"[bold cyan]⚙ {escape_markup(event.tool_name)}[/bold cyan] "
+                        f"[dim]{args_summary}[/dim]"
                     )
-                    for warning in event.warnings:
-                        self.console.print(f"[yellow]⚠ {escape_markup(warning)}[/yellow]")
-                else:
-                    self.console.print(f"[yellow]⟳ {escape_markup(event.reason)}[/yellow]")
-            elif isinstance(event, TurnErrorEvent):
-                self.console.print(f"[bold red]⚠ {event.code}:[/bold red] {event.message}")
-            elif isinstance(event, TurnDoneEvent):
-                self.console.print(
-                    f"[dim]── steps={event.steps} | {_format_usage(event.usage)} ──[/dim]"
-                )
+                elif isinstance(event, ToolApprovalEvent):
+                    if event.decision in ("deny", "ask_denied"):
+                        self.console.print(
+                            f"  [red]✗ {event.decision}: {escape_markup(event.reason)}[/red]"
+                        )
+                elif isinstance(event, ToolFinishEvent):
+                    style = "red" if event.is_error else "green"
+                    spill_part = (
+                        f"  [dim]spilled → {escape_markup(event.artifact_path)}[/dim]"
+                        if event.artifact_path
+                        else ""
+                    )
+                    preview = escape_markup(_preview_text(event.content))
+                    self.console.print(
+                        f"  [{style}]→ {event.status} ({event.duration_ms}ms)[/{style}]"
+                        f"{spill_part}\n"
+                        f"[dim]{preview}[/dim]",
+                    )
+                elif isinstance(event, CompactionNoticeEvent):
+                    if event.status == "compacted":
+                        self.console.print(
+                            f"[dim]⟳ Context compacted "
+                            f"(~{event.tokens_before:,} → ~{event.tokens_after:,} tokens)[/dim]"
+                        )
+                        for warning in event.warnings:
+                            self.console.print(f"[yellow]⚠ {escape_markup(warning)}[/yellow]")
+                    else:
+                        self.console.print(f"[yellow]⟳ {escape_markup(event.reason)}[/yellow]")
+                elif isinstance(event, TurnErrorEvent):
+                    md_stream.finish()
+                    self.console.print(f"[bold red]⚠ {event.code}:[/bold red] {event.message}")
+                elif isinstance(event, TurnDoneEvent):
+                    md_stream.finish()
+                    self.console.print(
+                        f"[dim]── steps={event.steps} | {_format_usage(event.usage)} ──[/dim]"
+                    )
+        finally:
+            if in_reasoning:
+                self.console.print()
+            md_stream.finish()
