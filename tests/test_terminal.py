@@ -14,14 +14,20 @@ from rich.console import Console
 from oimate.config import Config
 from oimate.core.context import project_messages
 from oimate.core.loop import AgentLoop
-from oimate.policy.gatekeeper import Gatekeeper
+from oimate.policy.gatekeeper import ApprovalRequest, Gatekeeper
 from oimate.providers.base import ToolCall
 from oimate.session.events import CompactionEvent, ToolResultEvent
 from oimate.session.store import SessionStore
 from oimate.tools.base import ToolRegistry
 from oimate.tools.shell import ShellTool
 from oimate.tools.skills import LoadSkillTool, render_skill_markdown
-from oimate.ui.terminal import TerminalUI
+from oimate.tools.web import wrap_untrusted_content
+from oimate.ui.terminal import (
+    TerminalUI,
+    _format_approval_body,
+    _format_tool_start_args,
+    _preview_text,
+)
 from tests.mock_provider import MockModelAdapter, MockTurn
 
 
@@ -297,6 +303,171 @@ async def test_terminal_resume_banner_shows_compacted_active_prefix_hash(tmp_pat
     banner = buf.getvalue()
     assert new_hash in banner
     assert old_hash not in banner
+
+
+def test_format_tool_start_args_compact_summaries() -> None:
+    """ToolStartEvent 参数摘要应对大文本参数只展示路径与体量，避免刷屏"""
+    long_code = "\n".join(f"line_{i} = {i}" for i in range(50))
+    write_summary = _format_tool_start_args(
+        "write_file", {"path": "diag.py", "content": long_code}
+    )
+    assert "path=diag.py" in write_summary
+    assert "50 lines" in write_summary
+    assert "line_0" not in write_summary
+
+    edit_summary = _format_tool_start_args(
+        "edit_file",
+        {"path": "app.py", "old_text": "a\nb", "new_text": "a\nb\nc", "replace_all": True},
+    )
+    assert edit_summary == "path=app.py (2 → 3 lines, replace_all=true)"
+
+    shell_summary = _format_tool_start_args(
+        "shell", {"command": "echo 'hi'\n" + ("x" * 200), "timeout_s": 30}
+    )
+    assert "\n" not in shell_summary
+    assert "(timeout=30s)" in shell_summary
+    assert "..." in shell_summary
+
+    skill_summary = _format_tool_start_args(
+        "save_skill",
+        {"name": "demo", "description": "desc", "content": "step 1\nstep 2", "overwrite": True},
+    )
+    assert "name=demo" in skill_summary
+    assert "2 lines" in skill_summary
+    assert "overwrite=true" in skill_summary
+
+
+def test_format_approval_body_human_readable_and_clipped() -> None:
+    """审批弹窗对 write_file / edit_file / shell / memory / save_skill 按人类可读方式排版"""
+    # write_file：保留真实换行、不出现 JSON 转义 \n，超过 20 行折叠
+    code_lines = "\n".join(f'print("row {i}")' for i in range(1, 26))
+    write_body = _format_approval_body(
+        ApprovalRequest(
+            call_id="c1",
+            tool_name="write_file",
+            arguments={"path": "demo.py", "content": code_lines},
+            reason="Tool 'write_file' (risk=write) requires confirmation.",
+        )
+    ).plain
+    assert "Path: demo.py (25 lines," in write_body
+    assert 'print("row 1")\nprint("row 2")' in write_body
+    assert r"\n" not in write_body
+    assert "... (5 more lines)" in write_body
+
+    # edit_file：展示 -/+ 变更行
+    edit_body = _format_approval_body(
+        ApprovalRequest(
+            call_id="c2",
+            tool_name="edit_file",
+            arguments={
+                "path": "eval.py",
+                "old_text": 'required = ("18ms",)',
+                "new_text": 'normalized = "".join(brief.split())\nrequired = ("18ms",)',
+                "replace_all": False,
+            },
+            reason="Tool 'edit_file' (risk=write) requires confirmation.",
+        )
+    ).plain
+    assert "Path: eval.py" in edit_body
+    assert '- required = ("18ms",)' in edit_body
+    assert '+ normalized = "".join(brief.split())' in edit_body
+
+    # shell：展示未转义的原始命令与超时
+    shell_body = _format_approval_body(
+        ApprovalRequest(
+            call_id="c3",
+            tool_name="shell",
+            arguments={"command": 'echo "hello world"', "timeout_s": 45},
+            reason="Tool 'shell' (risk=exec) requires confirmation.",
+        )
+    ).plain
+    assert 'echo "hello world"' in shell_body
+    assert r'\"' not in shell_body
+    assert "Timeout: 45s" in shell_body
+
+    # memory 与 save_skill：字段清晰分行展示
+    mem_body = _format_approval_body(
+        ApprovalRequest(
+            call_id="c4",
+            tool_name="memory",
+            arguments={"target": "user", "action": "add", "content": "Prefer concise Chinese"},
+            reason="Always confirm.",
+        )
+    ).plain
+    assert "Target: user  Action: add" in mem_body
+    assert "+ Prefer concise Chinese" in mem_body
+
+    skill_body = _format_approval_body(
+        ApprovalRequest(
+            call_id="c5",
+            tool_name="save_skill",
+            arguments={
+                "name": "brief",
+                "description": "Write brief",
+                "content": "# Steps\n1. Read\n2. Summarize",
+                "overwrite": True,
+            },
+            reason="Always confirm.",
+        )
+    ).plain
+    assert "Name: brief  [overwrite=true]" in skill_body
+    assert "Description: Write brief" in skill_body
+    assert "# Steps\n1. Read" in skill_body
+
+
+def test_preview_text_strips_untrusted_wrapper_only_for_display() -> None:
+    """终端预览应跳过 <untrusted_content> 提示壳，直接露出网页标题、URL 与正文"""
+    wrapped = wrap_untrusted_content(
+        "https://example.com/doc",
+        "Title: Example Doc\nURL: https://example.com/doc\n\nFirst paragraph line.",
+    )
+    preview = _preview_text(wrapped)
+    assert "External web content follows." not in preview
+    assert "<untrusted_content" not in preview
+    assert "</untrusted_content>" not in preview
+    assert "Title: Example Doc" in preview
+    assert "First paragraph line." in preview
+
+
+async def test_terminal_shows_spilled_artifact_path_on_tool_finish(tmp_path: Path) -> None:
+    """长工具输出触发 Spill-on-write 时，终端状态行应直接显示 spilled → 落盘路径"""
+    workspace = tmp_path / "ws"
+    workspace.mkdir()
+    cfg = Config(oimate_home=tmp_path / ".oimate", max_tool_output_chars=200)
+    store = SessionStore.create(cfg.sessions_dir, session_id="spill-ui")
+    provider = MockModelAdapter(
+        [
+            MockTurn(
+                tool_calls=[
+                    ToolCall(
+                        id="call_spill_1",
+                        name="shell",
+                        arguments={"command": "python3 -c 'print(\"A\" * 600)'"},
+                    )
+                ]
+            ),
+            MockTurn(content="Done."),
+        ]
+    )
+    output = io.StringIO()
+
+    with create_pipe_input() as pipe, create_app_session(input=pipe, output=DummyOutput()):
+        ui = TerminalUI(console=Console(file=output, color_system=None, width=240))
+        loop = AgentLoop(
+            provider=provider,
+            store=store,
+            registry=ToolRegistry([ShellTool()]),
+            gatekeeper=Gatekeeper(cfg.policy, approval_callback=ui.approve),
+            workspace=workspace,
+            config=cfg,
+        )
+        pipe.send_text("print long\ry\r/exit\r")
+        await ui.run(loop)
+
+    rendered = output.getvalue()
+    assert "spilled → " in rendered
+    assert "call_spill_1.txt" in rendered
+
 
 
 

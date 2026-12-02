@@ -6,7 +6,7 @@ import asyncio
 import contextlib
 import json
 from datetime import datetime
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from prompt_toolkit import PromptSession
 from prompt_toolkit.history import InMemoryHistory
@@ -361,8 +361,8 @@ def _format_usage(usage: TokenUsage) -> str:
     )
 
 
-def _preview_text(text: str, max_lines: int = 4, max_chars: int = 300) -> str:
-    """截短工具输出用于预览：最多 4 行、300 个字符，超出部分用省略提示代替"""
+def _clip_lines(text: str, *, max_lines: int, max_chars: int) -> str:
+    """按行数与总字符数上限截断多行文本，超出时附带省略提示"""
     lines = text.splitlines()
     clipped = "\n".join(lines[:max_lines])
     if len(clipped) > max_chars:
@@ -370,6 +370,169 @@ def _preview_text(text: str, max_lines: int = 4, max_chars: int = 300) -> str:
     elif len(lines) > max_lines:
         clipped += f"\n... ({len(lines) - max_lines} more lines)"
     return clipped
+
+
+def _strip_untrusted_wrapper(text: str) -> str:
+    """仅用于终端预览：剥离外层 <untrusted_content> 提示壳，让正文标题与内容直接可见"""
+    if not text.startswith("External web content follows."):
+        return text
+    lines = text.splitlines()
+    if len(lines) < 2 or not lines[1].startswith("<untrusted_content "):
+        return text
+    inner = lines[2:]
+    if inner and inner[-1].strip() == "</untrusted_content>":
+        inner = inner[:-1]
+    return "\n".join(inner).strip("\n")
+
+
+def _preview_text(text: str, max_lines: int = 6, max_chars: int = 450) -> str:
+    """截短工具输出用于终端预览：剥离不可信外壳后保留最多 6 行、450 个字符"""
+    return _clip_lines(_strip_untrusted_wrapper(text), max_lines=max_lines, max_chars=max_chars)
+
+
+def _format_tool_start_args(tool_name: str, arguments: dict[str, Any]) -> str:
+    """将工具调用参数格式化为单行紧凑摘要，避免长文本参数在终端刷屏"""
+    if tool_name == "write_file":
+        path = arguments.get("path")
+        content = arguments.get("content")
+        if isinstance(path, str) and isinstance(content, str):
+            return f"path={path} ({len(content.splitlines()):,} lines, {len(content):,} chars)"
+
+    if tool_name == "edit_file":
+        path = arguments.get("path")
+        old_text = arguments.get("old_text")
+        new_text = arguments.get("new_text")
+        if isinstance(path, str) and isinstance(old_text, str) and isinstance(new_text, str):
+            old_n = len(old_text.splitlines())
+            new_n = len(new_text.splitlines())
+            suffix = ", replace_all=true" if arguments.get("replace_all") else ""
+            return f"path={path} ({old_n} → {new_n} lines{suffix})"
+
+    if tool_name == "save_skill":
+        name = arguments.get("name")
+        content = arguments.get("content")
+        if isinstance(name, str) and isinstance(content, str):
+            suffix = ", overwrite=true" if arguments.get("overwrite") else ""
+            return (
+                f"name={name} ({len(content.splitlines()):,} lines, "
+                f"{len(content):,} chars{suffix})"
+            )
+
+    if tool_name == "shell":
+        command = arguments.get("command")
+        if isinstance(command, str):
+            cmd_preview = _single_line_preview(command, max_chars=140)
+            timeout = arguments.get("timeout_s")
+            suffix = (
+                f" (timeout={timeout}s)"
+                if isinstance(timeout, int) and not isinstance(timeout, bool)
+                else ""
+            )
+            return f"{cmd_preview}{suffix}"
+
+    return _single_line_preview(json.dumps(arguments, ensure_ascii=False), max_chars=160)
+
+
+def _append_diff_lines(
+    body: Text,
+    text: str,
+    *,
+    prefix: str,
+    style: str,
+    max_lines: int = 12,
+) -> None:
+    """向审批面板追加带 +/- 前缀的变更行预览，超出上限时折叠"""
+    lines = text.splitlines()
+    if not lines:
+        body.append(f"{prefix} (empty)\n", style="dim")
+        return
+    for line in lines[:max_lines]:
+        body.append(f"{prefix} {line}\n", style=style)
+    if len(lines) > max_lines:
+        body.append(f"  ... ({len(lines) - max_lines} more lines)\n", style="dim")
+
+
+def _format_approval_body(req: ApprovalRequest) -> Text:
+    """按工具类型构造人类可读的审批弹窗内容，避免长代码和命令被 JSON 转义成一坨"""
+    body = Text()
+    body.append(f"Tool: {req.tool_name}\n", style="bold yellow")
+    body.append(f"Reason: {req.reason}\n", style="dim")
+    args = req.arguments
+
+    if req.tool_name == "shell" and isinstance(args.get("command"), str):
+        body.append("Command:\n", style="bold")
+        body.append(_clip_lines(args["command"], max_lines=20, max_chars=1500))
+        timeout = args.get("timeout_s")
+        if isinstance(timeout, int) and not isinstance(timeout, bool):
+            body.append(f"\nTimeout: {timeout}s", style="dim")
+        return body
+
+    if (
+        req.tool_name == "write_file"
+        and isinstance(args.get("path"), str)
+        and isinstance(args.get("content"), str)
+    ):
+        content = args["content"]
+        body.append(f"Path: {args['path']} ", style="bold")
+        body.append(f"({len(content.splitlines()):,} lines, {len(content):,} chars)", style="dim")
+        if content:
+            body.append("\n\n" + _clip_lines(content, max_lines=20, max_chars=1500))
+        else:
+            body.append("\n(empty content)", style="dim")
+        return body
+
+    if (
+        req.tool_name == "edit_file"
+        and isinstance(args.get("path"), str)
+        and isinstance(args.get("old_text"), str)
+        and isinstance(args.get("new_text"), str)
+    ):
+        body.append(f"Path: {args['path']}", style="bold")
+        if args.get("replace_all"):
+            body.append("  [replace_all=true]", style="dim")
+        body.append("\n")
+        _append_diff_lines(body, args["old_text"], prefix="-", style="red")
+        _append_diff_lines(body, args["new_text"], prefix="+", style="green")
+        if body.plain.endswith("\n"):
+            body.right_crop(1)
+        return body
+
+    if req.tool_name == "memory" and isinstance(args.get("action"), str):
+        target = args.get("target", "")
+        body.append(f"Target: {target}  Action: {args['action']}", style="bold")
+        if isinstance(args.get("old_text"), str):
+            body.append(
+                "\n- " + _clip_lines(args["old_text"], max_lines=6, max_chars=400),
+                style="red",
+            )
+        if isinstance(args.get("content"), str):
+            body.append(
+                "\n+ " + _clip_lines(args["content"], max_lines=6, max_chars=400),
+                style="green",
+            )
+        return body
+
+    if (
+        req.tool_name == "save_skill"
+        and isinstance(args.get("name"), str)
+        and isinstance(args.get("content"), str)
+    ):
+        body.append(f"Name: {args['name']}", style="bold")
+        if args.get("overwrite"):
+            body.append("  [overwrite=true]", style="dim")
+        if isinstance(args.get("description"), str):
+            body.append(f"\nDescription: {args['description']}", style="dim")
+        content = args["content"]
+        body.append(
+            f"\nContent ({len(content.splitlines()):,} lines, {len(content):,} chars):\n",
+            style="dim",
+        )
+        body.append(_clip_lines(content, max_lines=15, max_chars=1200))
+        return body
+
+    args_pretty = json.dumps(args, ensure_ascii=False, indent=2)
+    body.append(_clip_lines(args_pretty, max_lines=20, max_chars=1500))
+    return body
 
 
 class TerminalUI:
@@ -382,11 +545,7 @@ class TerminalUI:
 
     async def approve(self, req: ApprovalRequest) -> ApprovalResponse:
         """供 Gatekeeper 调用的交互式审批弹窗，让用户选择 y 本次、a 本会话或 n 拒绝"""
-        args_pretty = json.dumps(req.arguments, ensure_ascii=False, indent=2)
-        body = Text()
-        body.append(f"Tool: {req.tool_name}\n", style="bold yellow")
-        body.append(f"Reason: {req.reason}\n", style="dim")
-        body.append(args_pretty)
+        body = _format_approval_body(req)
         self.console.print(Panel(body, title="Approval Required", border_style="yellow"))
 
         while True:
@@ -567,10 +726,12 @@ class TerminalUI:
                 in_reasoning = False
                 printed_text = False
             elif isinstance(event, ToolStartEvent):
-                args_compact = escape_markup(json.dumps(event.arguments, ensure_ascii=False))
+                args_summary = escape_markup(
+                    _format_tool_start_args(event.tool_name, event.arguments)
+                )
                 self.console.print(
                     f"[bold cyan]⚙ {escape_markup(event.tool_name)}[/bold cyan] "
-                    f"[dim]{args_compact}[/dim]"
+                    f"[dim]{args_summary}[/dim]"
                 )
             elif isinstance(event, ToolApprovalEvent):
                 if event.decision in ("deny", "ask_denied"):
@@ -579,9 +740,14 @@ class TerminalUI:
                     )
             elif isinstance(event, ToolFinishEvent):
                 style = "red" if event.is_error else "green"
+                spill_part = (
+                    f"  [dim]spilled → {escape_markup(event.artifact_path)}[/dim]"
+                    if event.artifact_path
+                    else ""
+                )
                 preview = escape_markup(_preview_text(event.content))
                 self.console.print(
-                    f"  [{style}]→ {event.status} ({event.duration_ms}ms)[/{style}]\n"
+                    f"  [{style}]→ {event.status} ({event.duration_ms}ms)[/{style}]{spill_part}\n"
                     f"[dim]{preview}[/dim]",
                 )
             elif isinstance(event, CompactionNoticeEvent):

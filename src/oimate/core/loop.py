@@ -98,7 +98,7 @@ class ToolApprovalEvent:
 
 @dataclass(frozen=True)
 class ToolFinishEvent:
-    """单次工具调用结束事件，携带输出结果、状态与耗时。（一个工具执行结束）"""
+    """单次工具调用结束事件，携带输出结果、状态、耗时与落盘路径（一个工具执行结束）"""
 
     call_id: str
     tool_name: str
@@ -106,6 +106,7 @@ class ToolFinishEvent:
     is_error: bool
     status: str
     duration_ms: int
+    artifact_path: str | None = None
 
 
 @dataclass(frozen=True)
@@ -648,6 +649,7 @@ class AgentLoop:
                 is_error=ev.is_error,
                 status=ev.status,
                 duration_ms=ev.duration_ms,
+                artifact_path=ev.artifact_path,
             ),
             doom_loop_reason=doom_loop_reason,
         )
