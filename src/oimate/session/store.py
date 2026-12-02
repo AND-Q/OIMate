@@ -99,6 +99,7 @@ class SessionStore:
         self.session_id = session_id        # 会话id
         self.db_path = sessions_dir / _DB_FILENAME  # 所有会话共用的数据库文件路径
         self.outputs_dir = sessions_dir / session_id / "outputs"  # 超长工具输出的落盘目录
+        self.scratch_dir = sessions_dir / session_id / "scratch"  # 临时诊断脚本与中间产物目录
         self._events: list[SessionEvent] = list(existing_events or [])  # 本会话事件的内存副本
         self._next_sequence = (self._events[-1].sequence + 1) if self._events else 1  # 下一个序号
 

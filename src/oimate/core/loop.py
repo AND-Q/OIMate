@@ -409,12 +409,16 @@ class AgentLoop:
         # 如果是已有会话，它什么也不写
         self.ensure_started()
         
+        # 仅在带工具的 Agent 会话中向 runtime_context 注入会话专属 scratch_dir，不污染静态前缀
+        scratch_dir = self.store.scratch_dir if self.registry.names() else None
         # 写入用户消息
         self.store.append(
             UserMessageEvent(
                 sequence=self.store.next_sequence(),
                 content=user_text,
-                runtime_context=build_runtime_context(self.workspace),
+                runtime_context=build_runtime_context(
+                    self.workspace, scratch_dir=scratch_dir
+                ),
             )
         )
 

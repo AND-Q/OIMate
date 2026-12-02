@@ -33,6 +33,10 @@ DEFAULT_SYSTEM_PROMPT = (
     "`edit_file`/`write_file` to modify or create files (do not use `cat`, `head`, `tail`, "
     "`find`, `grep`, `sed`, `awk`, or shell redirection instead). Reserve `shell` for running "
     "commands, tests, git, and system inspection.\n"
+    "- Keep the workspace clean: put one-off diagnostic scripts, scratch experiments, and "
+    "temporary artifacts in the `scratch_dir` from `<runtime_context>` (not in the workspace "
+    "or repository), and run them from the workspace directory (e.g. "
+    "`uv run python <scratch_dir>/script.py`) so the project environment loads normally.\n"
     "- Match the length of your reply to the weight of the ask: a one-line question gets a "
     "one-line answer. Go into depth only when the user asks for detail, is learning something, "
     "or the stakes are high.\n"
@@ -112,10 +116,18 @@ def compute_prefix_hash(system_prompt: str, tools: list[ToolSpec]) -> str:
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()[:16]
 
 
-def build_runtime_context(workspace: Path) -> str:
-    """生成本轮的当前时间与工作目录信息，随 UserMessageEvent 一起固化进日志"""
+def build_runtime_context(
+    workspace: Path,
+    *,
+    scratch_dir: Path | None = None,
+) -> str:
+    """生成本轮的当前时间、工作目录及临时目录信息，随 UserMessageEvent 一起固化进日志"""
     now = datetime.now(UTC).isoformat(timespec="seconds").replace("+00:00", "Z")
-    return f"<runtime_context>\ntime_utc: {now}\nworkspace: {workspace}\n</runtime_context>"
+    lines = [f"time_utc: {now}", f"workspace: {workspace}"]
+    if scratch_dir is not None:
+        lines.append(f"scratch_dir: {scratch_dir}")
+    body = "\n".join(lines)
+    return f"<runtime_context>\n{body}\n</runtime_context>"
 
 
 def _format_user_content(event: UserMessageEvent) -> str:

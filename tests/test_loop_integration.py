@@ -1270,6 +1270,108 @@ async def test_auto_compaction_attempted_at_most_once_per_turn(tmp_path: Path) -
     assert len(provider.recorded_requests) == 4
 
 
+async def test_scratch_dir_isolated_in_runtime_context_preserves_prefix_and_approval(
+    tmp_path: Path,
+) -> None:
+    """Agent 会话按需注入 scratch_dir 且不破坏跨会话前缀；写入仍受审批且在工作区环境运行"""
+    workspace = tmp_path / "ws"
+    workspace.mkdir()
+    (workspace / "pkg_mod.py").write_text("VALUE = 42\n", encoding="utf-8")
+    cfg = _make_config(tmp_path)
+
+    # 1) 纯对话会话（无工具）不注入 scratch_dir
+    chat_store = SessionStore.create(cfg.sessions_dir, session_id="scratch-chat")
+    chat_loop = AgentLoop(
+        provider=MockModelAdapter([MockTurn(content="ok")]),
+        store=chat_store,
+        registry=ToolRegistry([]),
+        gatekeeper=Gatekeeper(cfg.policy),
+        workspace=workspace,
+        config=cfg,
+    )
+    _ = [ev async for ev in chat_loop.run_turn("hi")]
+    chat_user_ev = next(ev for ev in chat_store.events if ev.type == "user_message")
+    assert "scratch_dir:" not in chat_user_ev.runtime_context
+    assert not chat_store.scratch_dir.exists()
+
+    # 2) 两个不同 Agent 会话的 prefix_hash 必须完全一致（scratch_dir 不进入静态 system_prompt）
+    s1 = SessionStore.create(cfg.sessions_dir, session_id="scratch-a1")
+    s2 = SessionStore.create(cfg.sessions_dir, session_id="scratch-a2")
+    script_path = str(s1.scratch_dir / "diag.py")
+    approved_tools: list[str] = []
+
+    async def record_approve(req: ApprovalRequest) -> ApprovalResponse:
+        approved_tools.append(req.tool_name)
+        return "once"
+
+    provider1 = MockModelAdapter(
+        [
+            MockTurn(
+                tool_calls=[
+                    ToolCall(
+                        id="w1",
+                        name="write_file",
+                        arguments={
+                            "path": script_path,
+                            "content": (
+                                "import os, pkg_mod\n"
+                                "print(f'cwd={os.getcwd()} val={pkg_mod.VALUE}')\n"
+                            ),
+                        },
+                    ),
+                    ToolCall(
+                        id="sh1",
+                        name="shell",
+                        arguments={"command": f'PYTHONPATH=. python3 "{script_path}"'},
+                    ),
+                ],
+                stop_reason="tool_calls",
+            ),
+            MockTurn(content="诊断完成，工作区保持干净。"),
+        ]
+    )
+    loop1 = AgentLoop(
+        provider=provider1,
+        store=s1,
+        registry=ToolRegistry([WriteFileTool(), ShellTool()]),
+        gatekeeper=Gatekeeper(cfg.policy, approval_callback=record_approve),
+        workspace=workspace,
+        config=cfg,
+    )
+    loop2 = AgentLoop(
+        provider=MockModelAdapter([MockTurn(content="ok")]),
+        store=s2,
+        registry=ToolRegistry([WriteFileTool(), ShellTool()]),
+        gatekeeper=Gatekeeper(cfg.policy, approval_callback=record_approve),
+        workspace=workspace,
+        config=cfg,
+    )
+
+    assert not s1.scratch_dir.exists()
+    _ = [ev async for ev in loop1.run_turn("写个临时脚本验证工作区模块")]
+    _ = [ev async for ev in loop2.run_turn("另一个会话")]
+
+    start1 = s1.events[0]
+    start2 = s2.events[0]
+    assert isinstance(start1, SessionStartEvent) and isinstance(start2, SessionStartEvent)
+    assert start1.prefix_hash == start2.prefix_hash
+    assert str(s1.scratch_dir) not in start1.system_prompt
+
+    # runtime_context 含 scratch_dir，write_file 与 shell 均经正常审批，且项目工作区零污染
+    u1 = next(ev for ev in s1.events if ev.type == "user_message")
+    assert f"scratch_dir: {s1.scratch_dir}" in u1.runtime_context
+    assert approved_tools == ["write_file", "shell"]
+    assert (s1.scratch_dir / "diag.py").is_file()
+    assert not (workspace / "diag.py").exists()
+    assert not s2.scratch_dir.exists()
+
+    shell_res = next(
+        ev for ev in s1.events if isinstance(ev, ToolResultEvent) and ev.tool_name == "shell"
+    )
+    assert shell_res.status == "ok"
+    assert f"cwd={workspace.resolve()} val=42" in shell_res.content
+
+
 def test_layer_dependency_boundaries() -> None:
     """检查各层依赖边界：L1 不能依赖 L0/L2/L3；L2 不能导入 ui、rich 或 prompt_toolkit"""
     src_root = Path(__file__).resolve().parent.parent / "src" / "oimate"

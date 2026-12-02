@@ -267,7 +267,7 @@
 
   ![终端 thinking 思考过程折叠流程](images/thinking-collapse-flow.png)
 
-## [ ] 20. 临时诊断脚本与中间文件隔离（避免污染工作区）
+## [x] 20. 临时诊断脚本与中间文件隔离（避免污染工作区）
 
 - **需求描述**：
   - 避免模型在排错或诊断时直接把临时脚本、测试产物写进项目工作区根目录，防止中断或遗漏清理时污染 Git 仓库。
@@ -275,6 +275,11 @@
   - 明确引导或约束临时文件落点：通过系统提示词或约定专用临时目录（如系统 `/tmp` 或会话目录下的 `scratch/`）存放一次性诊断脚本与中间产物，不写入工作区源码目录；
   - 保证在工作区执行项目命令（如 `uv run python /tmp/<script>.py`）时能正常加载当前项目环境，无需把临时脚本放到仓库根目录；
   - 写入临时目录的脚本仍受正常审批与路径规范约束，任务完成后按需清理。
+- **实现说明**：
+  - `session/store.py`：`SessionStore` 新增会话专属目录属性 `scratch_dir = sessions_dir / session_id / "scratch"`（与 `outputs_dir` 对称，按需延迟创建不预建空目录）。
+  - `core/context.py` & `core/loop.py`：`DEFAULT_SYSTEM_PROMPT` 新增静态规则，引导将一次性诊断脚本、实验和临时产物写入 `<runtime_context>` 提供的 `scratch_dir` 并从工作区目录执行（如 `uv run python <scratch_dir>/script.py`）以加载当前项目环境；`build_runtime_context()` 支持可选 `scratch_dir`，仅在 Agent 模式（有工具时）随 `UserMessageEvent` 动态注入，不写入 `system_prompt`，保持跨会话 `prefix_hash` 与 Prefix Cache 完整稳定；写入 `scratch_dir` 照常走 `write_file` 审批与写前必读。
+
+  ![临时诊断脚本与中间文件隔离流程](images/scratch-isolation-flow.png)
 
 ## [ ] 21. MCP 工具接入（stdio）
 
