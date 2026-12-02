@@ -16,7 +16,7 @@ from oimate.core.context import project_messages
 from oimate.core.loop import AgentLoop
 from oimate.policy.gatekeeper import ApprovalRequest, Gatekeeper
 from oimate.providers.base import ToolCall
-from oimate.session.events import CompactionEvent, ToolResultEvent
+from oimate.session.events import AssistantMessageEvent, CompactionEvent, ToolResultEvent
 from oimate.session.store import SessionStore
 from oimate.tools.base import ToolRegistry
 from oimate.tools.shell import ShellTool
@@ -583,8 +583,8 @@ def test_markdown_stream_renderer_tty_vs_non_tty_and_tall_block_preview() -> Non
     assert "x_29 = 29" in tall_out
 
 
-async def test_terminal_ui_renders_markdown_in_tty_and_preserves_thinking(tmp_path: Path) -> None:
-    """端到端验证：交互式终端里 thinking 区与 Markdown 正文共存且互不干扰"""
+async def test_terminal_ui_renders_markdown_in_tty_and_collapses_thinking(tmp_path: Path) -> None:
+    """端到端验证：交互式终端默认折叠 thinking 为单行摘要、正文渲染 Markdown、SQLite 保留原文"""
     workspace = tmp_path / "ws"
     workspace.mkdir()
     cfg = Config(oimate_home=tmp_path / ".oimate")
@@ -615,12 +615,66 @@ async def test_terminal_ui_renders_markdown_in_tty_and_preserves_thinking(tmp_pa
         await ui.run(loop)
 
     rendered = output.getvalue()
-    assert "thinking:" in rendered
-    assert "先思考一下要点" in rendered
+    assert "▸ Thought for " in rendered
+    assert "(7 chars)" in rendered
+    assert "先思考一下要点" not in rendered
     assert "重点" in rendered
     assert "https://example.com" in rendered
     assert "**重点**" not in rendered
     assert "## 摘要" not in rendered
+
+    # SQLite 事件日志仍完整保存原始 reasoning
+    reopened = SessionStore.open(cfg.sessions_dir, store.session_id)
+    asst_events = [ev for ev in reopened.events if isinstance(ev, AssistantMessageEvent)]
+    assert len(asst_events) == 1
+    assert asst_events[0].reasoning == "先思考一下要点"
+
+
+async def test_terminal_collapses_thinking_before_tool_call_and_in_non_tty(tmp_path: Path) -> None:
+    """触发工具调用前自动折叠思考摘要；非 TTY 输出不产生 ANSI 控制符且不刷出原始思考正文"""
+    workspace = tmp_path / "ws"
+    workspace.mkdir()
+    cfg = Config(oimate_home=tmp_path / ".oimate")
+    store = SessionStore.create(cfg.sessions_dir, session_id="thinking-tool-collapse")
+    provider = MockModelAdapter(
+        [
+            MockTurn(
+                reasoning="First step hidden reasoning before shell",
+                tool_calls=[
+                    ToolCall(id="t1", name="shell", arguments={"command": "echo ok"}),
+                ],
+            ),
+            MockTurn(
+                reasoning="Second step hidden reasoning after shell",
+                content="All done.",
+            ),
+        ]
+    )
+    output = io.StringIO()
+
+    with create_pipe_input() as pipe, create_app_session(input=pipe, output=DummyOutput()):
+        ui = TerminalUI(
+            console=Console(file=output, width=100, color_system=None, force_terminal=False)
+        )
+        loop = AgentLoop(
+            provider=provider,
+            store=store,
+            registry=ToolRegistry([ShellTool()]),
+            gatekeeper=Gatekeeper(cfg.policy, approval_callback=ui.approve),
+            workspace=workspace,
+            config=cfg,
+        )
+        pipe.send_text("check\ry\r/exit\r")
+        await ui.run(loop)
+
+    rendered = output.getvalue()
+    assert "\x1b[" not in rendered
+    assert "First step hidden reasoning" not in rendered
+    assert "Second step hidden reasoning" not in rendered
+    assert rendered.count("▸ Thought for ") == 2
+    assert "(40 chars)" in rendered
+    assert rendered.index("▸ Thought for ") < rendered.index("⚙ shell")
+    assert "All done." in rendered
 
 
 

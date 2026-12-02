@@ -253,7 +253,7 @@
 
   ![终端 Markdown 流式渲染流程](images/markdown-stream-flow.png)
 
-## [ ] 19. 终端 `thinking` 思考过程折叠与优雅展示
+## [x] 19. 终端 `thinking` 思考过程折叠与优雅展示
 
 - **需求描述**：
   - 长思考（如多步排错、深度检索）时 `thinking` 全文直接刷屏会淹没正文与工具输出，需要在保留可观测性的前提下，在终端中收起或优雅呈现思考过程（具体交互方案待进一步商讨）。
@@ -261,6 +261,11 @@
   - 默认折叠思考正文：类似 Claude Code 风格，思考进行中可展示紧凑状态（如耗时、字符数或有限行滚动预览），结束后折叠为单行摘要（如 `Thought for Xs (N chars)`），避免刷屏；
   - 评估更优雅的按需查看机制：例如通过快捷键（如 `Ctrl+O`）、斜杠命令（如 `/thinking` 切换展开/折叠）或配置项控制显示粒度，以及触发工具调用前是否自动收起；
   - 保持事件存储与离线追溯不变：SQLite 会话日志与 `oimate trace` 仍完整保留原始 `reasoning_content`，仅优化 L3 终端呈现，且在非交互输出下表现清晰。
+- **实现说明**：
+  - `ui/terminal.py`：新增 `_ThinkingStreamRenderer` 采用极简单行折叠样式（暂不引入 `/thinking` 命令或新配置项）；交互式终端在思考期间以单线程 ~80ms 节流刷新 `Live(auto_refresh=False, transient=True)` 展示 `⋯ Thinking… Xs (N chars)`，思考结束、正文开始、触发工具调用前或异常/中断时自动擦除临时行并输出单行永久摘要 `▸ Thought for Xs (N chars)`；非交互输出（`not console.is_terminal`）静默累计并在结束后仅打印单行摘要（零 ANSI 控制符）。
+  - SQLite 中的 `AssistantMessageEvent.reasoning` 与 `oimate trace` 离线回放完全不受影响，原始思考内容仍完整落库可查。
+
+  ![终端 thinking 思考过程折叠流程](images/thinking-collapse-flow.png)
 
 ## [ ] 20. 临时诊断脚本与中间文件隔离（避免污染工作区）
 

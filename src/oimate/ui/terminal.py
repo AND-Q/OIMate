@@ -6,6 +6,7 @@ import asyncio
 import contextlib
 import json
 import shlex
+import time
 from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -13,6 +14,7 @@ from typing import TYPE_CHECKING, Any
 from prompt_toolkit import PromptSession
 from prompt_toolkit.history import InMemoryHistory
 from rich.console import Console
+from rich.live import Live
 from rich.markup import escape as escape_markup
 from rich.panel import Panel
 from rich.table import Table
@@ -566,6 +568,70 @@ def _format_approval_body(req: ApprovalRequest) -> Text:
     return body
 
 
+class _ThinkingStreamRenderer:
+    """极简单行思考状态渲染器：思考中展示动态进度，结束后折叠为单行耗时与字数摘要"""
+
+    def __init__(self, console: Console, *, refresh_interval_s: float = 0.08) -> None:
+        self._console = console
+        self._refresh_interval_s = refresh_interval_s
+        self._active = False
+        self._started_at = 0.0
+        self._last_refresh = 0.0
+        self._chars = 0
+        self._live: Live | None = None
+
+    def _render_live(self) -> Text:
+        elapsed = max(0.0, time.monotonic() - self._started_at)
+        return Text(
+            f"⋯ Thinking… {elapsed:.1f}s ({self._chars:,} chars)",
+            style="dim italic",
+        )
+
+    def feed(self, delta: str) -> None:
+        """累计思考字符数，交互式终端下按节流间隔刷新单行临时状态"""
+        if not delta:
+            return
+        now = time.monotonic()
+        if not self._active:
+            self._active = True
+            self._started_at = now
+            self._chars = len(delta)
+            if self._console.is_terminal:
+                self._console.print()
+                live = Live(
+                    self._render_live(),
+                    console=self._console,
+                    auto_refresh=False,
+                    transient=True,
+                )
+                live.start(refresh=True)
+                self._live = live
+                self._last_refresh = now
+            return
+
+        self._chars += len(delta)
+        if self._live is not None and now - self._last_refresh >= self._refresh_interval_s:
+            self._live.update(self._render_live(), refresh=True)
+            self._last_refresh = now
+
+    def finish(self) -> None:
+        """擦除单行动态状态并打印永久折叠摘要，随后复位状态"""
+        if not self._active:
+            return
+        elapsed = max(0.0, time.monotonic() - self._started_at)
+        chars = self._chars
+        had_live = self._live is not None
+        if self._live is not None:
+            self._live.stop()
+            self._live = None
+        self._active = False
+        self._chars = 0
+        prefix = "" if had_live else "\n"
+        self._console.print(
+            f"{prefix}[dim italic]▸ Thought for {elapsed:.1f}s ({chars:,} chars)[/dim italic]"
+        )
+
+
 class TerminalUI:
     """基于 Rich 和 prompt_toolkit 的命令行交互界面"""
 
@@ -734,27 +800,21 @@ class TerminalUI:
 
     async def _run_single_turn(self, loop: AgentLoop, user_text: str) -> None:
         """执行单轮对话，订阅 AgentLoop 的事件流并渲染到终端"""
-        in_reasoning = False  # 标记当前是否处于助手思考输出阶段，便于换行与样式处理
+        thinking_stream = _ThinkingStreamRenderer(self.console)
         md_stream = MarkdownStreamRenderer(self.console)
 
         try:
             async for event in loop.run_turn(user_text):
                 if isinstance(event, ReasoningDeltaEvent):
-                    if not in_reasoning:
-                        self.console.print("\n[dim italic]thinking:[/dim italic] ", end="")
-                        in_reasoning = True
-                    self.console.print(event.text, style="dim italic", end="", markup=False)
+                    thinking_stream.feed(event.text)
                 elif isinstance(event, TextDeltaEvent):
-                    if in_reasoning:
-                        self.console.print()
-                        in_reasoning = False
+                    thinking_stream.finish()
                     md_stream.feed(event.text)
                 elif isinstance(event, AssistantDoneEvent):
-                    if in_reasoning:
-                        self.console.print()
-                        in_reasoning = False
+                    thinking_stream.finish()
                     md_stream.finish()
                 elif isinstance(event, ToolStartEvent):
+                    thinking_stream.finish()
                     md_stream.finish()
                     args_summary = escape_markup(
                         _format_tool_start_args(event.tool_name, event.arguments)
@@ -792,14 +852,15 @@ class TerminalUI:
                     else:
                         self.console.print(f"[yellow]⟳ {escape_markup(event.reason)}[/yellow]")
                 elif isinstance(event, TurnErrorEvent):
+                    thinking_stream.finish()
                     md_stream.finish()
                     self.console.print(f"[bold red]⚠ {event.code}:[/bold red] {event.message}")
                 elif isinstance(event, TurnDoneEvent):
+                    thinking_stream.finish()
                     md_stream.finish()
                     self.console.print(
                         f"[dim]── steps={event.steps} | {_format_usage(event.usage)} ──[/dim]"
                     )
         finally:
-            if in_reasoning:
-                self.console.print()
+            thinking_stream.finish()
             md_stream.finish()
