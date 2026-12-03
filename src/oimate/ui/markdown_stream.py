@@ -9,6 +9,7 @@ from rich import box
 from rich.console import Console, ConsoleOptions, JustifyMethod, RenderableType, RenderResult
 from rich.live import Live
 from rich.markdown import Heading, Markdown, TableElement
+from rich.segment import Segment
 from rich.table import Table
 from rich.text import Text
 
@@ -46,6 +47,14 @@ class _LeftHeading(Heading):
     LEVEL_ALIGN: dict[str, JustifyMethod] = {}
 
 
+def _is_outer_blank_line(line: list[Segment]) -> bool:
+    """判断单行渲染片段是否仅为无背景色的空白行（保留代码块等带底色的边距）"""
+    return all(
+        not seg.text.strip() and (seg.style is None or seg.style.bgcolor is None)
+        for seg in line
+    )
+
+
 class OIMateMarkdown(Markdown):
     """面向终端对话的 Markdown 渲染器：表格自动折行、标题左对齐、默认保留链接 URL"""
 
@@ -63,6 +72,18 @@ class OIMateMarkdown(Markdown):
         hyperlinks: bool = False,
     ) -> None:
         super().__init__(markup, code_theme=code_theme, hyperlinks=hyperlinks)
+
+    def __rich_console__(self, console: Console, options: ConsoleOptions) -> RenderResult:
+        """裁剪单个 Markdown 块首尾多余的无底色空行，由外层流式渲染器统一控制单空行间距"""
+        lines = list(Segment.split_lines(super().__rich_console__(console, options)))
+        while lines and _is_outer_blank_line(lines[0]):
+            lines.pop(0)
+        while lines and _is_outer_blank_line(lines[-1]):
+            lines.pop()
+        new_line = Segment.line()
+        for line in lines:
+            yield from line
+            yield new_line
 
 
 def split_committed_markdown_blocks(buffer: str) -> tuple[list[str], str]:

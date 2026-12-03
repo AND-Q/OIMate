@@ -869,6 +869,39 @@ async def test_terminal_thinking_command_works_after_resume(tmp_path: Path) -> N
     assert "persisted thought text" in rendered
 
 
+def test_markdown_stream_uses_single_blank_line_between_blocks() -> None:
+    """段落与列表、引用、表格、分割线之间应保持稳定单空行间距，不出现双空行"""
+    buf = io.StringIO()
+    console = Console(file=buf, width=70, color_system=None, force_terminal=True)
+    renderer = MarkdownStreamRenderer(console, refresh_interval_s=0.0)
+    renderer.feed(
+        "里面的内容：\n\n"
+        "- 条目一\n"
+        "- 条目二\n\n"
+        "> 引用提示\n\n"
+        "| 模型 | 发布 |\n"
+        "|---|---|\n"
+        "| Neon | 11/18 |\n\n"
+        "---\n\n"
+        "结束。"
+    )
+    renderer.finish()
+
+    lines = [line.rstrip() for line in buf.getvalue().splitlines()]
+    assert lines[0] == ""
+    body_lines = lines[1:]
+    # 不允许连续两行空行
+    for prev, curr in zip(body_lines, body_lines[1:], strict=False):
+        assert not (prev == "" and curr == ""), f"发现连续空行: {body_lines!r}"
+    # 各块之间恰好 1 行空行
+    assert body_lines.index(" • 条目一") - body_lines.index("里面的内容：") == 2
+    assert body_lines.index("▌ 引用提示") - body_lines.index(" • 条目二") == 2
+    assert body_lines.index(" 模型  发布") - body_lines.index("▌ 引用提示") == 2
+    assert body_lines[-1] == "结束。"
+    assert body_lines[-2] == ""
+
+
+
 
 
 
