@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import asyncio
 import os
+from collections.abc import AsyncIterator
 from pathlib import Path
 
 import pytest
@@ -11,6 +13,8 @@ from oimate.config import PolicyConfig
 from oimate.policy.doom_loop import DoomLoopDetector
 from oimate.policy.gatekeeper import ApprovalRequest, ApprovalResponse, Gatekeeper
 from oimate.policy.read_tracking import FileReadTracker, snapshot_written_file
+from oimate.policy.reviewer import AutoReviewer, parse_review_decision
+from oimate.providers.base import Message, StreamChunk, TokenUsage, ToolSpec
 from oimate.tools import filesystem, shell
 from oimate.tools.base import ToolContext
 from oimate.tools.filesystem import MAX_LINE_CHARS, EditFileTool, ReadFileTool, WriteFileTool
@@ -18,6 +22,7 @@ from oimate.tools.memory import MemoryTool
 from oimate.tools.shell import ShellTool
 from oimate.tools.skills import LoadSkillTool, SaveSkillTool
 from oimate.tools.todo import MAX_TODO_CONTENT_CHARS, MAX_TODO_ITEMS, TodoWriteTool
+from tests.mock_provider import MockModelAdapter, MockTurn
 
 
 async def test_read_file_tool_slices_and_handles_errors(tmp_path: Path) -> None:
@@ -60,42 +65,38 @@ async def test_shell_tool_executes_and_handles_timeout(tmp_path: Path) -> None:
     assert timed_out.status == "timeout"
 
 
-async def test_gatekeeper_rules_and_session_approval_scope() -> None:
+async def test_gatekeeper_rules_and_manual_mode_single_shot() -> None:
+    """手动模式下每次写/执行均需单次人工确认（无会话级放行），危险命令与只读工具按硬规则处理"""
     read_tool = ReadFileTool()
     shell_tool = ShellTool()
     prompts: list[ApprovalRequest] = []
 
-    async def approve_session(req: ApprovalRequest) -> ApprovalResponse:
+    async def approve_once(req: ApprovalRequest) -> ApprovalResponse:
         prompts.append(req)
-        return "session"
+        return "once"
 
-    gk = Gatekeeper(PolicyConfig(), approval_callback=approve_session)
+    gk = Gatekeeper(PolicyConfig(approval_mode="manual"), approval_callback=approve_once)
 
     # 只读工具默认自动放行，不弹窗确认
     d_read = await gk.authorize(call_id="c1", tool=read_tool, arguments={"path": "a.txt"})
     assert d_read.permitted and d_read.decision == "allow"
     assert len(prompts) == 0
 
-    # 首次调用 shell 弹窗询问，用户选择 session 允许本会话复用
+    # 手动模式下每次 shell 调用都单独确认，scope 固定为 once
     d_sh1 = await gk.authorize(call_id="c2", tool=shell_tool, arguments={"command": "echo hi"})
-    assert d_sh1.permitted and d_sh1.decision == "ask_approved" and d_sh1.scope == "session"
+    assert d_sh1.permitted and d_sh1.decision == "ask_approved" and d_sh1.scope == "once"
     assert len(prompts) == 1
 
-    # 同一进程内再次调用 shell 直接复用会话授权，不再弹窗
     d_sh2 = await gk.authorize(call_id="c3", tool=shell_tool, arguments={"command": "pwd"})
-    assert d_sh2.permitted and d_sh2.scope == "session"
-    assert len(prompts) == 1
+    assert d_sh2.permitted and d_sh2.decision == "ask_approved" and d_sh2.scope == "once"
+    assert len(prompts) == 2
 
-    # 即使选过“本会话总是允许”，危险命令依然会被硬拦截
+    # 危险命令直接硬拦截，不弹窗
     d_danger = await gk.authorize(
         call_id="c4", tool=shell_tool, arguments={"command": "rm -rf /"}
     )
     assert not d_danger.permitted and d_danger.decision == "deny"
-
-    # 模拟 oimate resume 重开会话后新建 Gatekeeper，必须重新弹窗确认
-    gk_resumed = Gatekeeper(PolicyConfig(), approval_callback=approve_session)
-    d_sh3 = await gk_resumed.authorize(call_id="c5", tool=shell_tool, arguments={"command": "pwd"})
-    assert d_sh3.permitted and len(prompts) == 2
+    assert len(prompts) == 2
 
 
 async def test_read_file_rejects_special_and_oversized_files(
@@ -514,16 +515,21 @@ async def test_todo_write_tool_formats_validates_clears_and_auto_allows(tmp_path
 
 
 async def test_gatekeeper_always_confirms_memory_writes(tmp_path: Path) -> None:
-    """memory 工具每次写入必须弹窗确认，不受 allow_tools 与会话级授权（a）豁免"""
+    """memory 工具每次写入必须人工确认，不受 allow_tools 与 auto 自动审查豁免"""
     tool = MemoryTool(memory_dir=tmp_path / "memory")
     prompts: list[ApprovalRequest] = []
+    reviewer_provider = MockModelAdapter([MockTurn(content='{"risk":"low","decision":"allow"}')])
 
-    async def approve_session(req: ApprovalRequest) -> ApprovalResponse:
+    async def approve_once(req: ApprovalRequest) -> ApprovalResponse:
         prompts.append(req)
-        return "session"
+        return "once"
 
-    # 即便配置了 allow_tools=["memory"]，且首次返回 "session"，第二次仍必须再次弹窗
-    gk = Gatekeeper(PolicyConfig(allow_tools=["memory"]), approval_callback=approve_session)
+    # 即便在 auto 模式、配置了 allow_tools=["memory"] 与审查器，仍直接由人工确认且不调审查器
+    gk = Gatekeeper(
+        PolicyConfig(approval_mode="auto", allow_tools=["memory"]),
+        approval_callback=approve_once,
+        reviewer=AutoReviewer(reviewer_provider),
+    )
     d1 = await gk.authorize(
         call_id="m1",
         tool=tool,
@@ -537,9 +543,10 @@ async def test_gatekeeper_always_confirms_memory_writes(tmp_path: Path) -> None:
     assert d1.permitted and d1.decision == "ask_approved" and d1.scope == "once"
     assert d2.permitted and d2.decision == "ask_approved" and d2.scope == "once"
     assert len(prompts) == 2
+    assert len(reviewer_provider.recorded_requests) == 0
 
     # 配置 deny_tools=["memory"] 时直接拒绝，不弹窗
-    gk_denied = Gatekeeper(PolicyConfig(deny_tools=["memory"]), approval_callback=approve_session)
+    gk_denied = Gatekeeper(PolicyConfig(deny_tools=["memory"]), approval_callback=approve_once)
     d3 = await gk_denied.authorize(
         call_id="m3",
         tool=tool,
@@ -552,18 +559,20 @@ async def test_gatekeeper_always_confirms_memory_writes(tmp_path: Path) -> None:
 async def test_gatekeeper_load_skill_allows_and_save_skill_always_confirms(
     tmp_path: Path,
 ) -> None:
-    """load_skill 自动放行；save_skill 每次保存强制弹窗确认，忽略 allow_tools 与会话授权"""
+    """load_skill 自动放行；save_skill 每次保存强制人工确认，不受 allow_tools 与 auto 模式豁免"""
     load_tool = LoadSkillTool(skills_dir=tmp_path / "skills")
     save_tool = SaveSkillTool(skills_dir=tmp_path / "skills")
     prompts: list[ApprovalRequest] = []
+    reviewer_provider = MockModelAdapter([MockTurn(content='{"risk":"low","decision":"allow"}')])
 
-    async def approve_session(req: ApprovalRequest) -> ApprovalResponse:
+    async def approve_once(req: ApprovalRequest) -> ApprovalResponse:
         prompts.append(req)
-        return "session"
+        return "once"
 
     gk = Gatekeeper(
-        PolicyConfig(allow_tools=["save_skill"]),
-        approval_callback=approve_session,
+        PolicyConfig(approval_mode="auto", allow_tools=["save_skill"]),
+        approval_callback=approve_once,
+        reviewer=AutoReviewer(reviewer_provider),
     )
     d_load = await gk.authorize(call_id="l1", tool=load_tool, arguments={"name": "demo"})
     assert d_load.permitted and d_load.decision == "allow"
@@ -582,10 +591,11 @@ async def test_gatekeeper_load_skill_allows_and_save_skill_always_confirms(
     assert d_save1.permitted and d_save1.decision == "ask_approved" and d_save1.scope == "once"
     assert d_save2.permitted and d_save2.decision == "ask_approved" and d_save2.scope == "once"
     assert len(prompts) == 2
+    assert len(reviewer_provider.recorded_requests) == 0
 
     gk_denied = Gatekeeper(
         PolicyConfig(deny_tools=["save_skill"]),
-        approval_callback=approve_session,
+        approval_callback=approve_once,
     )
     d_save3 = await gk_denied.authorize(
         call_id="s3",
@@ -594,3 +604,139 @@ async def test_gatekeeper_load_skill_allows_and_save_skill_always_confirms(
     )
     assert not d_save3.permitted and d_save3.decision == "deny"
     assert len(prompts) == 2
+
+
+def test_parse_review_decision_protocol_validation() -> None:
+    """验证审查 JSON 协议解析：合法组合与代码块包裹可通过，矛盾或非法输出一律报错"""
+    assert parse_review_decision('{"risk":"low","decision":"allow"}') == ("low", "allow", "")
+    assert parse_review_decision(
+        '```json\n{"risk":"medium","decision":"deny","reason":"未授权监听端口"}\n```'
+    ) == ("medium", "deny", "未授权监听端口")
+    assert parse_review_decision('{"risk":"high","decision":"deny","reason":"exfil"}') == (
+        "high",
+        "deny",
+        "exfil",
+    )
+
+    for bad in (
+        "",
+        "APPROVE",
+        "[]",
+        '{"risk":"high","decision":"allow"}',
+        '{"risk":"low","decision":"deny","reason":"weird"}',
+        '{"risk":"critical","decision":"deny"}',
+        '{"risk":"medium","decision":"escalate"}',
+        '{"risk":"medium","decision":"deny","reason":123}',
+    ):
+        with pytest.raises(ValueError):
+            parse_review_decision(bad)
+
+
+async def test_auto_reviewer_and_gatekeeper_auto_mode_flows() -> None:
+    """验证自动审查放行、拒绝升级人工、超时/异常 fail-closed 以及无人值守拒绝"""
+    shell_tool = ShellTool()
+    review_usage = TokenUsage(uncached_input_tokens=40, cache_read_tokens=160, output_tokens=12)
+    reviewer_provider = MockModelAdapter(
+        [
+            MockTurn(content='{"risk":"low","decision":"allow"}', usage=review_usage),
+            MockTurn(
+                content='{"risk":"medium","decision":"deny","reason":"未要求启动 0.0.0.0 监听"}',
+                usage=review_usage,
+            ),
+            MockTurn(content="not valid json at all", usage=review_usage),
+        ]
+    )
+    prompts: list[ApprovalRequest] = []
+
+    async def approve_once(req: ApprovalRequest) -> ApprovalResponse:
+        prompts.append(req)
+        return "once"
+
+    gk = Gatekeeper(
+        PolicyConfig(approval_mode="auto"),
+        approval_callback=approve_once,
+        reviewer=AutoReviewer(reviewer_provider),
+    )
+
+    # 1) 硬规则直接拒绝危险命令，不调用审查模型也不弹窗
+    d_hard = await gk.authorize(
+        call_id="c0",
+        tool=shell_tool,
+        arguments={"command": "rm -rf /"},
+        workspace="/tmp/ws",
+        user_message="clean up",
+    )
+    assert not d_hard.permitted and d_hard.decision == "deny"
+    assert len(reviewer_provider.recorded_requests) == 0
+    assert len(prompts) == 0
+
+    # 2) 审查通过：auto_approved 静默放行，记录 reviewer_usage 且最小输入不含工具定义
+    d_allow = await gk.authorize(
+        call_id="c1",
+        tool=shell_tool,
+        arguments={"command": "pytest -q"},
+        workspace="/tmp/ws",
+        user_message="run tests",
+    )
+    assert d_allow.permitted and d_allow.decision == "auto_approved"
+    assert d_allow.reviewer_usage == review_usage
+    assert len(prompts) == 0
+    sent_req = reviewer_provider.recorded_requests[0]
+    assert sent_req.tools == []
+    assert "<user_request>\nrun tests\n</user_request>" in sent_req.messages[1].content
+    assert "<tool_call>" in sent_req.messages[1].content
+
+    # 3) 审查拒绝：降级人工确认，弹窗携带 reviewer_reason；用户批准一次后放行并保留用量
+    d_escalated = await gk.authorize(
+        call_id="c2",
+        tool=shell_tool,
+        arguments={"command": "python3 -m http.server 8000 --bind 0.0.0.0"},
+        workspace="/tmp/ws",
+        user_message="怎么看这个 html？",
+    )
+    assert d_escalated.permitted and d_escalated.decision == "ask_approved"
+    assert d_escalated.reviewer_usage == review_usage
+    assert len(prompts) == 1
+    assert prompts[0].reviewer_reason == "未要求启动 0.0.0.0 监听"
+
+    # 4) 审查输出无法解析：fail-closed 降级人工确认
+    d_bad_json = await gk.authorize(
+        call_id="c3",
+        tool=shell_tool,
+        arguments={"command": "echo hi"},
+        workspace="/tmp/ws",
+        user_message="say hi",
+    )
+    assert d_bad_json.permitted and d_bad_json.decision == "ask_approved"
+    assert len(prompts) == 2
+    assert prompts[1].reviewer_reason and "unparseable verdict" in prompts[1].reviewer_reason
+
+    # 5) 审查超时 + 无人值守（无回调）：fail-closed 直接 ask_denied
+    class _SlowProvider:
+        model = "slow-model"
+
+        async def stream(
+            self,
+            messages: list[Message],
+            tools: list[ToolSpec],
+        ) -> AsyncIterator[StreamChunk]:
+            del messages, tools
+            await asyncio.sleep(5)
+            if False:
+                yield  # pragma: no cover
+
+    gk_unattended = Gatekeeper(
+        PolicyConfig(approval_mode="auto"),
+        approval_callback=None,
+        reviewer=AutoReviewer(_SlowProvider(), timeout_s=0.05),
+    )
+    d_timeout = await gk_unattended.authorize(
+        call_id="c4",
+        tool=shell_tool,
+        arguments={"command": "echo hi"},
+        workspace="/tmp/ws",
+        user_message="say hi",
+    )
+    assert not d_timeout.permitted and d_timeout.decision == "ask_denied"
+    assert "timed out" in d_timeout.reason.lower()
+

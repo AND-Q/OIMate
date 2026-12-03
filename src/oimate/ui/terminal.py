@@ -199,9 +199,14 @@ def render_session_trace(console: Console, events: list[SessionEvent]) -> None:
                 in_open_turn = False
 
         elif isinstance(ev, ApprovalEvent):
+            if ev.reviewer_usage is not None:
+                total_usage = total_usage + ev.reviewer_usage
             if ev.decision == "allow":
                 style = "dim"
                 glyph = "·"
+            elif ev.decision == "auto_approved":
+                style = "cyan"
+                glyph = "✓"
             elif ev.decision == "ask_approved":
                 style = "yellow"
                 glyph = "✓"
@@ -209,9 +214,14 @@ def render_session_trace(console: Console, events: list[SessionEvent]) -> None:
                 style = "red"
                 glyph = "✗"
             reason_part = f": {escape_markup(ev.reason)}" if ev.reason else ""
+            usage_part = (
+                f" [dim]({_format_usage(ev.reviewer_usage)})[/dim]"
+                if ev.reviewer_usage is not None
+                else ""
+            )
             console.print(
                 f"{seq_tag} [{style}]{glyph} approval  {escape_markup(ev.tool_name)}  "
-                f"{ev.decision} ({ev.scope}){reason_part}[/{style}]"
+                f"{ev.decision} ({ev.scope}){reason_part}[/{style}]{usage_part}"
             )
 
         elif isinstance(ev, ToolResultEvent):
@@ -490,6 +500,8 @@ def _format_approval_body(req: ApprovalRequest) -> Text:
     body = Text()
     body.append(f"Tool: {req.tool_name}\n", style="bold yellow")
     body.append(f"Reason: {req.reason}\n", style="dim")
+    if req.reviewer_reason:
+        body.append(f"Reviewer: {req.reviewer_reason}\n", style="bold red")
     args = req.arguments
 
     if req.tool_name == "shell" and isinstance(args.get("command"), str):
@@ -694,27 +706,23 @@ class TerminalUI:
         self._show_thinking: bool = False
 
     async def approve(self, req: ApprovalRequest) -> ApprovalResponse:
-        """供 Gatekeeper 调用的交互式审批弹窗，让用户选择 y 本次、a 本会话或 n 拒绝"""
+        """供 Gatekeeper 调用的交互式审批弹窗，让用户选择 y 本次允许或 n 拒绝"""
         body = _format_approval_body(req)
         self.console.print(Panel(body, title="Approval Required", border_style="yellow"))
 
         while True:
             try:
                 raw = (
-                    await self._approval_session.prompt_async(
-                        "Allow? [y] once / [a] session / [n] deny > "
-                    )
+                    await self._approval_session.prompt_async("Allow? [y] once / [n] deny > ")
                 ).strip().lower()
             except (EOFError, KeyboardInterrupt):
                 # 审批时按 Ctrl+C / Ctrl+D 视为中断本轮：转成取消，由 AgentLoop 补写 cancelled 结果
                 raise asyncio.CancelledError from None
             if raw in ("y", "yes", "once"):
                 return "once"
-            if raw in ("a", "always", "session"):
-                return "session"
             if raw in ("n", "no", "deny", ""):
                 return "deny"
-            self.console.print("[dim]Please enter y, a, or n.[/dim]")
+            self.console.print("[dim]Please enter y or n.[/dim]")
 
     async def run(self, loop: AgentLoop, *, resumed: bool = False) -> None:
         """启动终端交互主循环，持续读取用户输入并驱动 AgentLoop 执行"""
@@ -741,18 +749,24 @@ class TerminalUI:
             skills_label = escape_markup(", ".join(skill_names))
         else:
             skills_label = "[dim]none[/dim]"
+        approval_line = (
+            f"Approval:  [cyan]{loop.gatekeeper.approval_mode}[/cyan]\n"
+            if start_ev.tool_names
+            else ""
+        )
         self.console.print(
             Panel(
                 f"[bold]OIMate[/bold]  ({mode_label})\n"
                 f"Session:   [cyan]{start_ev.session_id}[/cyan]\n"
                 f"Mode:      {session_mode}\n"
+                f"{approval_line}"
                 f"Model:     [green]{loop.provider.model}[/green]\n"
                 f"Workspace: {escape_markup(str(loop.workspace))}\n"
                 f"Rules:     {rules_label}\n"
                 f"Memory:    {memory_label}\n"
                 f"Skills:    {skills_label}\n"
                 f"Prefix:    [dim]{escape_markup(loop.active_prefix_hash())}[/dim]\n"
-                f"Commands:  [dim]/help  /usage  /compact  /thinking  /exit[/dim]",
+                f"Commands:  [dim]/help  /usage  /compact  /thinking  /mode  /exit[/dim]",
                 border_style="blue",
             )
         )
@@ -823,7 +837,7 @@ class TerminalUI:
             self.console.print(text, style="dim italic", markup=False, highlight=False)
 
     async def _handle_slash_command(self, cmd: str, loop: AgentLoop, session_id: str) -> bool:
-        """处理 /help、/usage、/compact、/thinking、/exit（/quit）命令，返回 True 表示退出"""
+        """处理 /help、/usage、/compact、/thinking、/mode、/exit（/quit）命令，返回 True 表示退出"""
         parts = cmd.split()
         verb = parts[0].lower()
         args = parts[1:]
@@ -833,16 +847,31 @@ class TerminalUI:
         if verb == "/help":
             self.console.print(
                 "[bold]Commands:[/bold]\n"
-                "  /help               Show this help message\n"
-                "  /usage              Show cumulative token & prefix cache stats\n"
-                "  /compact            Summarize conversation history to free context space\n"
-                r"  /thinking \[on|off]  Show last turn's thinking, or toggle expanded display"
+                "  /help                Show this help message\n"
+                "  /usage               Show cumulative token & prefix cache stats\n"
+                "  /compact             Summarize conversation history to free context space\n"
+                r"  /thinking \[on|off]   Show last turn's thinking, or toggle expanded display"
                 "\n"
-                "  /exit               Exit OIMate (resume later with `oimate resume`)"
+                r"  /mode \[auto|manual]  Show or switch approval mode (auto / manual)"
+                "\n"
+                "  /exit                Exit OIMate (resume later with `oimate resume`)"
             )
             return False
         if verb == "/usage":
             self.console.print(f"[cyan]Session usage:[/cyan] {_format_usage(loop.session_usage())}")
+            return False
+        if verb == "/mode":
+            if not args:
+                self.console.print(
+                    f"[cyan]Approval mode:[/cyan] {loop.gatekeeper.approval_mode}"
+                )
+            elif len(args) == 1 and args[0].lower() in ("auto", "manual"):
+                new_mode = args[0].lower()
+                assert new_mode in ("auto", "manual")
+                loop.gatekeeper.set_approval_mode(new_mode)  # type: ignore[arg-type]
+                self.console.print(f"[cyan]Approval mode:[/cyan] {new_mode}")
+            else:
+                self.console.print(r"[yellow]Usage: /mode \[auto|manual][/yellow]")
             return False
         if verb == "/thinking":
             if not args:
@@ -919,7 +948,9 @@ class TerminalUI:
                         f"[dim]{args_summary}[/dim]"
                     )
                 elif isinstance(event, ToolApprovalEvent):
-                    if event.decision in ("deny", "ask_denied"):
+                    if event.decision == "auto_approved":
+                        self.console.print(f"  [dim]✓ {escape_markup(event.reason)}[/dim]")
+                    elif event.decision in ("deny", "ask_denied"):
                         self.console.print(
                             f"  [red]✗ {event.decision}: {escape_markup(event.reason)}[/red]"
                         )

@@ -15,7 +15,8 @@ from oimate.config import Config
 from oimate.core.context import project_messages
 from oimate.core.loop import AgentLoop
 from oimate.policy.gatekeeper import ApprovalRequest, Gatekeeper
-from oimate.providers.base import ToolCall
+from oimate.policy.reviewer import AutoReviewer
+from oimate.providers.base import TokenUsage, ToolCall
 from oimate.session.events import AssistantMessageEvent, CompactionEvent, ToolResultEvent
 from oimate.session.store import SessionStore
 from oimate.tools.base import ToolRegistry
@@ -33,6 +34,7 @@ from oimate.ui.terminal import (
     _format_tool_start_args,
     _preview_text,
     _ThinkingStreamRenderer,
+    render_session_trace,
 )
 from tests.mock_provider import MockModelAdapter, MockTurn
 
@@ -899,6 +901,102 @@ def test_markdown_stream_uses_single_blank_line_between_blocks() -> None:
     assert body_lines.index(" 模型  发布") - body_lines.index("▌ 引用提示") == 2
     assert body_lines[-1] == "结束。"
     assert body_lines[-2] == ""
+
+
+async def test_terminal_mode_command_auto_approval_escalation_and_trace(tmp_path: Path) -> None:
+    """验证 /mode 切换、auto 静默放行展示、拒绝升级人工弹窗理由展示与 trace 用量汇总"""
+    workspace = tmp_path / "ws"
+    workspace.mkdir()
+    cfg = Config(oimate_home=tmp_path / ".oimate")
+    store = SessionStore.create(cfg.sessions_dir, session_id="mode-auto-ui")
+
+    review_usage = TokenUsage(uncached_input_tokens=30, cache_read_tokens=70, output_tokens=8)
+    main_provider = MockModelAdapter(
+        [
+            # 第 1 轮（auto 模式）：第 1 次 shell 自动放行，第 2 次 shell 审查拒绝 → 弹人工确认选 y
+            MockTurn(
+                tool_calls=[
+                    ToolCall(id="c1", name="shell", arguments={"command": "echo safe"}),
+                    ToolCall(
+                        id="c2",
+                        name="shell",
+                        arguments={"command": "echo risky"},
+                    ),
+                ],
+                stop_reason="tool_calls",
+            ),
+            MockTurn(content="turn 1 done"),
+            # 第 2 轮（/mode manual 切换后）：不走审查器，直接弹窗人工确认选 n 拒绝
+            MockTurn(
+                tool_calls=[
+                    ToolCall(id="c3", name="shell", arguments={"command": "echo manual_cmd"}),
+                ],
+                stop_reason="tool_calls",
+            ),
+            MockTurn(content="turn 2 done"),
+        ]
+    )
+    reviewer_provider = MockModelAdapter(
+        [
+            MockTurn(content='{"risk":"low","decision":"allow"}', usage=review_usage),
+            MockTurn(
+                content='{"risk":"medium","decision":"deny","reason":"疑似超出范围"}',
+                usage=review_usage,
+            ),
+        ]
+    )
+    output = io.StringIO()
+
+    with create_pipe_input() as pipe, create_app_session(input=pipe, output=DummyOutput()):
+        ui = TerminalUI(
+            console=Console(file=output, width=100, color_system=None, force_terminal=False)
+        )
+        loop = AgentLoop(
+            provider=main_provider,
+            store=store,
+            registry=ToolRegistry([ShellTool()]),
+            gatekeeper=Gatekeeper(
+                cfg.policy,
+                approval_callback=ui.approve,
+                reviewer=AutoReviewer(reviewer_provider),
+            ),
+            workspace=workspace,
+            config=cfg,
+        )
+        pipe.send_text(
+            "/help\r"
+            "/mode\r"
+            "/mode bogus\r"
+            "run auto\ry\r"
+            "/mode manual\r"
+            "run manual\rn\r"
+            "/mode auto\r"
+            "/exit\r"
+        )
+        await ui.run(loop)
+
+    rendered = output.getvalue()
+    assert "Approval:  auto" in rendered
+    assert "/mode [auto|manual]" in rendered
+    assert "Usage: /mode [auto|manual]" in rendered
+    assert "✓ Auto-approved (low risk)." in rendered
+    assert "Reviewer: 疑似超出范围" in rendered
+    assert "[a] session" not in rendered
+    assert "Approval mode: manual" in rendered
+    assert "✗ ask_denied: Denied by user." in rendered
+    assert len(reviewer_provider.recorded_requests) == 2
+
+    # render_session_trace 应展示 auto_approved 并把两次 reviewer_usage 计入总用量
+    trace_buf = io.StringIO()
+    reopened = SessionStore.open(cfg.sessions_dir, store.session_id)
+    render_session_trace(
+        Console(file=trace_buf, width=120, color_system=None, force_terminal=False),
+        reopened.events,
+    )
+    trace_text = trace_buf.getvalue()
+    assert "auto_approved" in trace_text
+    assert "in=100 cached=70 (70.0%) out=8" in trace_text
+
 
 
 

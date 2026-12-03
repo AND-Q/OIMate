@@ -11,8 +11,9 @@ from pydantic import BaseModel, Field
 
 
 class PolicyConfig(BaseModel):
-    """工具权限策略配置，包含默认白名单、黑名单与危险命令拦截规则"""
+    """工具权限策略配置，包含审批模式、默认白名单、黑名单与危险命令拦截规则"""
 
+    approval_mode: Literal["auto", "manual"] = "auto"
     allow_tools: list[str] = Field(default_factory=list)
     deny_tools: list[str] = Field(default_factory=list)
     deny_shell_patterns: list[str] = Field(default_factory=list)

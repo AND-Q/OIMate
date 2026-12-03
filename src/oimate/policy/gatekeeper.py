@@ -1,4 +1,4 @@
-"""L2 工具调用权限检查器，决定自动放行、弹窗询问还是直接拒绝"""
+"""L2 工具调用权限检查器，支持自动审查与手动确认两种模式（无会话级放行）"""
 
 from __future__ import annotations
 
@@ -8,32 +8,38 @@ from dataclasses import dataclass
 from typing import Any, Literal
 
 from oimate.config import PolicyConfig
+from oimate.policy.reviewer import AutoReviewer
+from oimate.providers.base import TokenUsage
 from oimate.tools.base import Tool
 
-ApprovalResponse = Literal["once", "session", "deny"]
+ApprovalMode = Literal["auto", "manual"]
+ApprovalResponse = Literal["once", "deny"]
+ApprovalDecisionKind = Literal["allow", "auto_approved", "ask_approved", "ask_denied", "deny"]
 
 
 @dataclass(frozen=True)
 class ApprovalRequest:
-    """需要人工确认的工具调用请求信息"""
+    """需要人工确认的工具调用请求信息（供终端弹窗或未来 IM 渠道统一消费）"""
 
     call_id: str
     tool_name: str
     arguments: dict[str, Any]
     reason: str
+    reviewer_reason: str | None = None
 
 
 @dataclass(frozen=True)
 class ApprovalDecision:
-    """Gatekeeper 返回的审批结果，包含决定类型、原因与生效范围"""
+    """Gatekeeper 返回的审批结果，包含决定类型、原因、生效范围与审查 Token 消耗"""
 
-    decision: Literal["allow", "ask_approved", "ask_denied", "deny"]
+    decision: ApprovalDecisionKind
     reason: str
-    scope: Literal["once", "session", "rule"]
+    scope: Literal["once", "rule"]
+    reviewer_usage: TokenUsage | None = None
 
     @property
     def permitted(self) -> bool:
-        return self.decision in ("allow", "ask_approved")
+        return self.decision in ("allow", "auto_approved", "ask_approved")
 
 
 ApprovalCallback = Callable[[ApprovalRequest], Awaitable[ApprovalResponse]]
@@ -54,34 +60,98 @@ DEFAULT_DENY_SHELL_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
 )
 
 
-# 无论白名单或会话授权如何设置，每次调用都必须人工确认的持久化高敏感工具
+# 无论审批模式或白名单如何设置，每次调用都必须人工确认的持久化高敏感工具
 _ALWAYS_CONFIRM_TOOLS: frozenset[str] = frozenset({"memory", "save_skill"})
 
 
 class Gatekeeper:
-    """按策略判断工具是否可执行，并在当前进程内存中记录“本会话总是允许”的工具"""
+    """按硬规则与当前审批模式（auto / manual）判定工具调用是否放行"""
 
     def __init__(
         self,
         policy: PolicyConfig | None = None,
         *,
         approval_callback: ApprovalCallback | None = None,
+        reviewer: AutoReviewer | None = None,
     ) -> None:
         self._policy = policy or PolicyConfig()
         self._approval_callback = approval_callback
-        self._session_allowed: set[str] = set()
+        self._reviewer = reviewer
+        self._approval_mode: ApprovalMode = self._policy.approval_mode
         self._extra_deny_patterns: list[tuple[str, re.Pattern[str]]] = [
             (f"custom deny rule '{pat}'", re.compile(pat))
             for pat in self._policy.deny_shell_patterns
         ]
 
+    @property
+    def approval_mode(self) -> ApprovalMode:
+        """当前生效的审批模式（进程内可随时通过 /mode 切换）"""
+        return self._approval_mode
+
+    def set_approval_mode(self, mode: ApprovalMode) -> None:
+        """在当前会话进程内切换审批模式（auto 或 manual）"""
+        self._approval_mode = mode
+
     def _check_dangerous_shell(self, command: str) -> str | None:
-        # 给它一条 shell 命令，它检查命令是否命中任何一条危险规则
-        # 命中就返回拒绝原因，没命中就返回 None
+        # 检查 shell 命令是否命中任何内置或自定义危险正则
         for label, pattern in (*DEFAULT_DENY_SHELL_PATTERNS, *self._extra_deny_patterns):
             if pattern.search(command):
                 return f"Blocked dangerous shell command ({label})."
         return None
+
+    async def _ask_human(
+        self,
+        *,
+        call_id: str,
+        tool: Tool,
+        arguments: dict[str, Any],
+        reason: str,
+        reviewer_reason: str | None = None,
+        reviewer_usage: TokenUsage | None = None,
+    ) -> ApprovalDecision:
+        """通过回调向用户请求单次确认；无人值守（无回调）时直接安全拒绝"""
+        if self._approval_callback is None:
+            deny_reason = (
+                f"{reviewer_reason} (no approval handler configured)."
+                if reviewer_reason
+                else (
+                    f"Tool '{tool.name}' requires approval, "
+                    "but no approval handler is configured."
+                )
+            )
+            return ApprovalDecision(
+                decision="ask_denied",
+                reason=deny_reason,
+                scope="once",
+                reviewer_usage=reviewer_usage,
+            )
+
+        req = ApprovalRequest(
+            call_id=call_id,
+            tool_name=tool.name,
+            arguments=arguments,
+            reason=reason,
+            reviewer_reason=reviewer_reason,
+        )
+        reply = await self._approval_callback(req)
+        if reply == "once":
+            return ApprovalDecision(
+                decision="ask_approved",
+                reason="Approved once by user.",
+                scope="once",
+                reviewer_usage=reviewer_usage,
+            )
+        deny_reason = (
+            f"Denied by user (auto-review: {reviewer_reason})."
+            if reviewer_reason
+            else "Denied by user."
+        )
+        return ApprovalDecision(
+            decision="ask_denied",
+            reason=deny_reason,
+            scope="once",
+            reviewer_usage=reviewer_usage,
+        )
 
     async def authorize(
         self,
@@ -89,6 +159,8 @@ class Gatekeeper:
         call_id: str,
         tool: Tool,
         arguments: dict[str, Any],
+        workspace: str = "",
+        user_message: str = "",
     ) -> ApprovalDecision:
         # 1. 显式配在黑名单 deny_tools 里的工具直接拒绝
         if tool.name in self._policy.deny_tools:
@@ -98,7 +170,7 @@ class Gatekeeper:
                 scope="rule",
             )
 
-        # 2. 危险 Shell 命令硬拦截优先级最高，即使选过“本会话总是允许”也要拦住
+        # 2. 危险 Shell 命令硬拦截优先级最高，不走审查模型也不询问用户
         if tool.name == "shell":
             cmd = arguments.get("command")
             if isinstance(cmd, str):
@@ -127,60 +199,59 @@ class Gatekeeper:
                     scope="rule",
                 )
 
-            # 4. 命中当前进程的会话级授权；刻意不写磁盘，resume 恢复会话后需要重新确认
-            if tool.name in self._session_allowed:
-                return ApprovalDecision(
-                    decision="allow",
-                    reason=f"Tool '{tool.name}' approved for current session.",
-                    scope="session",
-                )
-
-        # 5. 其余情况调用回调弹窗询问用户；未配置回调时默认拒绝，避免误放行
-        if self._approval_callback is None:
-            return ApprovalDecision(
-                decision="ask_denied",
+        # 4. 强制人工确认工具（memory / save_skill）：无论 auto 或 manual，均由用户亲自确认
+        if always_confirm:
+            return await self._ask_human(
+                call_id=call_id,
+                tool=tool,
+                arguments=arguments,
                 reason=(
-                    f"Tool '{tool.name}' requires approval, "
-                    "but no approval handler is configured."
+                    f"Tool '{tool.name}' writes persistent state "
+                    "and always requires confirmation."
                 ),
-                scope="once",
             )
 
-        reason = (
-            f"Tool '{tool.name}' writes persistent state and always requires confirmation."
-            if always_confirm
-            else f"Tool '{tool.name}' (risk={tool.risk_level}) requires confirmation."
-        )
-        req = ApprovalRequest(
-            call_id=call_id,
+        # 5. 手动模式：直接由用户逐条确认
+        base_reason = f"Tool '{tool.name}' (risk={tool.risk_level}) requires confirmation."
+        if self._approval_mode == "manual":
+            return await self._ask_human(
+                call_id=call_id,
+                tool=tool,
+                arguments=arguments,
+                reason=base_reason,
+            )
+
+        # 6. 自动模式：交给审查模型判定；未配置审查器、拒绝或异常时 fail-closed 升级人工确认
+        if self._reviewer is None:
+            return await self._ask_human(
+                call_id=call_id,
+                tool=tool,
+                arguments=arguments,
+                reason=base_reason,
+                reviewer_reason=(
+                    "Auto-reviewer is not configured; falling back to manual confirmation."
+                ),
+            )
+
+        review = await self._reviewer.review(
+            workspace=workspace,
+            user_message=user_message,
             tool_name=tool.name,
             arguments=arguments,
-            reason=reason,
         )
-        reply = await self._approval_callback(req)
-        if reply == "session":
-            if always_confirm:
-                return ApprovalDecision(
-                    decision="ask_approved",
-                    reason=(
-                        f"Approved once by user ('{tool.name}' always requires confirmation)."
-                    ),
-                    scope="once",
-                )
-            self._session_allowed.add(tool.name)
+        if review.decision == "allow":
             return ApprovalDecision(
-                decision="ask_approved",
-                reason="Approved by user for current session.",
-                scope="session",
-            )
-        if reply == "once":
-            return ApprovalDecision(
-                decision="ask_approved",
-                reason="Approved once by user.",
+                decision="auto_approved",
+                reason=review.reason,
                 scope="once",
+                reviewer_usage=review.usage,
             )
-        return ApprovalDecision(
-            decision="ask_denied",
-            reason="Denied by user.",
-            scope="once",
+
+        return await self._ask_human(
+            call_id=call_id,
+            tool=tool,
+            arguments=arguments,
+            reason=base_reason,
+            reviewer_reason=review.reason,
+            reviewer_usage=review.usage,
         )

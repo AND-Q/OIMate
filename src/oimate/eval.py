@@ -612,12 +612,12 @@ async def _run_single_eval(
         )
         task.setup(eval_ctx)
 
-        # 重置为默认 PolicyConfig，避免本机 config.toml 的个人黑白名单污染评测可复现性
+        # 评测任务走确定性手动审批回调，避免调用审查模型引入非确定性与额外开销
         run_cfg = base_config.model_copy(
             update={
                 "oimate_home": oimate_home,
                 "max_steps": min(base_config.max_steps, EVAL_MAX_STEPS),
-                "policy": PolicyConfig(),
+                "policy": PolicyConfig(approval_mode="manual"),
             }
         )
         store = SessionStore.create(run_cfg.sessions_dir)

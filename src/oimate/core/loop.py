@@ -87,13 +87,14 @@ class ToolStartEvent:
 
 @dataclass(frozen=True)
 class ToolApprovalEvent:
-    """Gatekeeper 对当前工具调用的审批结果事件。（审批出结果）"""
+    """Gatekeeper 对当前工具调用的审批结果事件（审批出结果）"""
 
     call_id: str
     tool_name: str
     decision: str
     reason: str
     scope: str
+    reviewer_usage: TokenUsage | None = None
 
 
 @dataclass(frozen=True)
@@ -288,11 +289,13 @@ class AgentLoop:
         return event
 
     def session_usage(self) -> TokenUsage:
-        """汇总本会话中所有已记录的助手回复所消耗的 Token"""
+        """汇总本会话中所有助手回复与自动审查所消耗的 Token"""
         total = TokenUsage()
         for ev in self.store.events:
             if isinstance(ev, AssistantMessageEvent):
                 total = total + ev.usage
+            elif isinstance(ev, ApprovalEvent) and ev.reviewer_usage is not None:
+                total = total + ev.reviewer_usage
         return total
 
     def _record_compaction_failure(
@@ -527,11 +530,15 @@ class AgentLoop:
                     )
                     # 真正处理这个调用，它返回之前，一定已经写好了这个调用的 tool_result
                     # 它返回一个 _ToolStepOutcome，里面包含 approval、finish 和是否熔断
-                    result_ev = await self._execute_single_call(call, tool_ctx, doom_loop)
+                    result_ev = await self._execute_single_call(
+                        call, tool_ctx, doom_loop, user_message=user_text
+                    )
 
                     completed_ids.add(call.id)
 
                     if result_ev.approval is not None:
+                        if result_ev.approval.reviewer_usage is not None:
+                            turn_usage = turn_usage + result_ev.approval.reviewer_usage
                         yield result_ev.approval
                     yield result_ev.finish
 
@@ -663,6 +670,8 @@ class AgentLoop:
         call: ToolCall,
         tool_ctx: ToolContext,
         doom_loop: DoomLoopDetector,
+        *,
+        user_message: str = "",
     ) -> _ToolStepOutcome:
         # 第1种情况：参数不合法
         if "__parse_error__" in call.arguments:
@@ -711,6 +720,8 @@ class AgentLoop:
             call_id=call.id,
             tool=tool,
             arguments=call.arguments,
+            workspace=str(self.workspace),
+            user_message=user_message,
         )
         self.store.append(
             ApprovalEvent(
@@ -720,6 +731,7 @@ class AgentLoop:
                 decision=decision.decision,
                 reason=decision.reason,
                 scope=decision.scope,
+                reviewer_usage=decision.reviewer_usage,
             )
         )
         approval_ev = ToolApprovalEvent(
@@ -728,6 +740,7 @@ class AgentLoop:
             decision=decision.decision,
             reason=decision.reason,
             scope=decision.scope,
+            reviewer_usage=decision.reviewer_usage,
         )
 
         # 被拒绝

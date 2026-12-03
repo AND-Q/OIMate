@@ -20,6 +20,7 @@ from oimate.eval import (
     select_eval_tasks,
 )
 from oimate.policy.gatekeeper import Gatekeeper
+from oimate.policy.reviewer import AutoReviewer
 from oimate.providers.openai_compat import OpenAICompatAdapter
 from oimate.session.events import SessionStartEvent
 from oimate.session.store import SessionStore, list_sessions
@@ -272,7 +273,8 @@ def _build_loop(
         temperature=config.temperature,
     )
     registry, system_prompt = build_session_setup(tool_names, config=config)
-    gatekeeper = Gatekeeper(config.policy, approval_callback=ui.approve)
+    reviewer = AutoReviewer(provider.with_temperature(0.0))
+    gatekeeper = Gatekeeper(config.policy, approval_callback=ui.approve, reviewer=reviewer)
     return AgentLoop(
         provider=provider,
         store=store,

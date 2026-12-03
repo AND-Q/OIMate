@@ -76,10 +76,12 @@ class ApprovalEvent(_BaseEvent):
     type: Literal["approval"] = "approval"
     call_id: str
     tool_name: str
-    # 以下三个字段与 Gatekeeper 返回的 ApprovalDecision 一一对应
-    decision: Literal["allow", "ask_approved", "ask_denied", "deny"]
+    # 与 Gatekeeper 返回的 ApprovalDecision 一一对应
+    decision: Literal["allow", "auto_approved", "ask_approved", "ask_denied", "deny"]
     reason: str = ""
-    scope: Literal["once", "session", "rule"] = "rule"
+    scope: Literal["once", "rule"] = "rule"
+    # 自动审查模式调用模型产生的 Token 消耗，不进入主对话消息流
+    reviewer_usage: TokenUsage | None = None
 
 
 class ToolResultEvent(_BaseEvent):

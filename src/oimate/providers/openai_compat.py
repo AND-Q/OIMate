@@ -181,6 +181,16 @@ class OpenAICompatAdapter:
         self.temperature = temperature
         self._client = client or AsyncOpenAI(api_key=api_key, base_url=base_url)
 
+    def with_temperature(self, temperature: float | None) -> OpenAICompatAdapter:
+        """复用底层 HTTP 客户端，返回一个仅覆盖温度参数的新适配器实例"""
+        return OpenAICompatAdapter(
+            api_key="",
+            model=self.model,
+            base_url=self.base_url,
+            temperature=temperature,
+            client=self._client,
+        )
+
     async def stream(
         self,
         messages: list[Message],

@@ -18,8 +18,10 @@ from oimate.core.context import (
 )
 from oimate.core.loop import AgentLoop, CompactionNoticeEvent, TurnDoneEvent, TurnErrorEvent
 from oimate.policy.gatekeeper import ApprovalRequest, ApprovalResponse, Gatekeeper
+from oimate.policy.reviewer import AutoReviewer
 from oimate.providers.base import TokenUsage, ToolCall
 from oimate.session.events import (
+    ApprovalEvent,
     AssistantMessageEvent,
     CompactionEvent,
     ErrorEvent,
@@ -1370,6 +1372,66 @@ async def test_scratch_dir_isolated_in_runtime_context_preserves_prefix_and_appr
     )
     assert shell_res.status == "ok"
     assert f"cwd={workspace.resolve()} val=42" in shell_res.content
+
+
+async def test_agent_loop_auto_review_persists_usage_without_polluting_messages(
+    tmp_path: Path,
+) -> None:
+    """自动审查放行时应落盘 ApprovalEvent.reviewer_usage 并计入总用量，且不污染主会话消息"""
+    workspace = tmp_path / "ws"
+    workspace.mkdir()
+    cfg = Config(oimate_home=tmp_path / ".oimate")
+    store = SessionStore.create(cfg.sessions_dir, session_id="auto-review-loop")
+
+    main_usage = TokenUsage(uncached_input_tokens=100, cache_read_tokens=200, output_tokens=30)
+    review_usage = TokenUsage(uncached_input_tokens=50, cache_read_tokens=0, output_tokens=10)
+    main_provider = MockModelAdapter(
+        [
+            MockTurn(
+                tool_calls=[
+                    ToolCall(id="call_sh", name="shell", arguments={"command": "echo auto_ok"}),
+                ],
+                usage=main_usage,
+                stop_reason="tool_calls",
+            ),
+            MockTurn(content="执行完毕。", usage=main_usage),
+        ]
+    )
+    reviewer_provider = MockModelAdapter(
+        [MockTurn(content='{"risk":"low","decision":"allow"}', usage=review_usage)]
+    )
+
+    loop = AgentLoop(
+        provider=main_provider,
+        store=store,
+        registry=ToolRegistry([ShellTool()]),
+        gatekeeper=Gatekeeper(
+            cfg.policy,
+            approval_callback=None,
+            reviewer=AutoReviewer(reviewer_provider),
+        ),
+        workspace=workspace,
+        config=cfg,
+    )
+
+    events = [ev async for ev in loop.run_turn("帮我打印 auto_ok")]
+    done = next(ev for ev in events if isinstance(ev, TurnDoneEvent))
+    # 本轮与会话总用量应包含 2 次主模型调用 + 1 次审查模型调用
+    expected_total = main_usage + main_usage + review_usage
+    assert done.usage == expected_total
+    assert loop.session_usage() == expected_total
+
+    # SQLite 中 ApprovalEvent 持久化了 auto_approved 与 reviewer_usage，重开会话可完整恢复
+    reopened = SessionStore.open(cfg.sessions_dir, store.session_id)
+    approvals = [ev for ev in reopened.events if isinstance(ev, ApprovalEvent)]
+    assert len(approvals) == 1
+    assert approvals[0].decision == "auto_approved"
+    assert approvals[0].reviewer_usage == review_usage
+
+    # 主对话第二次请求消息中完全不含审查模型提示词或 JSON 判决
+    second_req = main_provider.recorded_requests[1]
+    assert all("RISK CLASSIFICATION" not in m.content for m in second_req.messages)
+    assert any("auto_ok" in m.content for m in second_req.messages if m.role == "tool")
 
 
 def test_layer_dependency_boundaries() -> None:
