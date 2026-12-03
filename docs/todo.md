@@ -262,7 +262,8 @@
   - 评估更优雅的按需查看机制：例如通过快捷键（如 `Ctrl+O`）、斜杠命令（如 `/thinking` 切换展开/折叠）或配置项控制显示粒度，以及触发工具调用前是否自动收起；
   - 保持事件存储与离线追溯不变：SQLite 会话日志与 `oimate trace` 仍完整保留原始 `reasoning_content`，仅优化 L3 终端呈现，且在非交互输出下表现清晰。
 - **实现说明**：
-  - `ui/terminal.py`：新增 `_ThinkingStreamRenderer` 采用极简单行折叠样式（暂不引入 `/thinking` 命令或新配置项）；交互式终端在思考期间以单线程 ~80ms 节流刷新 `Live(auto_refresh=False, transient=True)` 展示 `⋯ Thinking… Xs (N chars)`，思考结束、正文开始、触发工具调用前或异常/中断时自动擦除临时行并输出单行永久摘要 `▸ Thought for Xs (N chars)`；非交互输出（`not console.is_terminal`）静默累计并在结束后仅打印单行摘要（零 ANSI 控制符）。
+  - `ui/terminal.py`：新增 `_ThinkingStreamRenderer` 支持折叠与展开两种显示模式。默认折叠模式下，交互式非哑终端在思考期间以单线程 ~80ms 节流刷新 `Live(auto_refresh=False, transient=True)` 展示 `⋯ Thinking… Xs (N chars)`，思考结束、正文开始、触发工具调用前或异常/中断时自动擦除临时行并输出单行永久摘要 `▸ Thought for Xs (N chars)`；非交互输出或哑终端静默累计并在结束后仅打印单行摘要。
+  - `ui/terminal.py`：新增 `/thinking` 斜杠命令（不写配置文件，`resume` 后回到默认折叠）：`/thinking` 直接从 `loop.store.events` 提取最近一轮所有非空思考内容并按步完整打印（`resume` 后立即可查，`markup=False` 避免方括号误解析）；`/thinking on|off` 切换后续轮次是否实时以暗色斜体展开流式输出思考过程。
   - SQLite 中的 `AssistantMessageEvent.reasoning` 与 `oimate trace` 离线回放完全不受影响，原始思考内容仍完整落库可查。
 
   ![终端 thinking 思考过程折叠流程](images/thinking-collapse-flow.png)

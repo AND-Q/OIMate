@@ -754,6 +754,122 @@ def test_stream_renderers_handle_dumb_terminal_whitespace_and_no_highlight(
     assert "- line a\n- line b\n+ line c\n+ line d" in mem_body
 
 
+async def test_terminal_thinking_command_view_last_and_toggle(tmp_path: Path) -> None:
+    """验证 /thinking 查看上一轮思考（含多步与特殊方括号）、/thinking on|off 切换及非法参数提示"""
+    workspace = tmp_path / "ws"
+    workspace.mkdir()
+    cfg = Config(oimate_home=tmp_path / ".oimate")
+    store = SessionStore.create(cfg.sessions_dir, session_id="thinking-cmd")
+    provider = MockModelAdapter(
+        [
+            # 第 1 轮：普通单步思考（默认折叠）
+            MockTurn(reasoning="turn1 secret [bold]note[/bold]", content="reply 1"),
+            # 第 2 轮：多步工具调用思考（默认折叠，随后用 /thinking 查看）
+            MockTurn(
+                reasoning="step1 reasoning [tag]",
+                tool_calls=[
+                    ToolCall(id="call_t1", name="shell", arguments={"command": "echo hi"}),
+                ],
+            ),
+            MockTurn(reasoning="step2 reasoning after tool", content="reply 2"),
+            # 第 3 轮：/thinking on 开启后实时展开
+            MockTurn(reasoning="expanded live [red]thought[/red]", content="reply 3"),
+            # 第 4 轮：/thinking off 关闭后恢复折叠
+            MockTurn(reasoning="collapsed again secret", content="reply 4"),
+        ]
+    )
+    output = io.StringIO()
+
+    with create_pipe_input() as pipe, create_app_session(input=pipe, output=DummyOutput()):
+        ui = TerminalUI(
+            console=Console(file=output, width=100, color_system=None, force_terminal=False)
+        )
+        loop = AgentLoop(
+            provider=provider,
+            store=store,
+            registry=ToolRegistry([ShellTool()]),
+            gatekeeper=Gatekeeper(cfg.policy, approval_callback=ui.approve),
+            workspace=workspace,
+            config=cfg,
+        )
+        pipe.send_text(
+            "/help\r"
+            "/thinking\r"
+            "/thinking badarg\r"
+            "turn 1\r"
+            "turn 2\ry\r"
+            "/thinking\r"
+            "/thinking on\r"
+            "turn 3\r"
+            "/thinking off\r"
+            "turn 4\r"
+            "/exit\r"
+        )
+        await ui.run(loop)
+
+    rendered = output.getvalue()
+    # 帮助文案、初始无思考与非法参数
+    assert "/thinking [on|off]" in rendered
+    assert "No thinking recorded for the last turn." in rendered
+    assert "Usage: /thinking [on|off]" in rendered
+
+    # 第 1 轮思考默认折叠，且第 2 轮后执行 /thinking 只打印第 2 轮（不含第 1 轮）
+    assert "turn1 secret" not in rendered
+    assert "── Step 1 (" in rendered
+    assert "step1 reasoning [tag]" in rendered
+    assert "── Step 2 (" in rendered
+    assert "step2 reasoning after tool" in rendered
+
+    # /thinking on 开启后第 3 轮实时展开并保留原始方括号
+    assert "Thinking display: expanded" in rendered
+    assert "▾ Thinking:" in rendered
+    assert "expanded live [red]thought[/red]" in rendered
+    assert "── Thought for " in rendered
+
+    # /thinking off 后第 4 轮重新折叠
+    assert "Thinking display: collapsed" in rendered
+    assert "collapsed again secret" not in rendered
+
+
+async def test_terminal_thinking_command_works_after_resume(tmp_path: Path) -> None:
+    """resume 恢复会话后可直接通过 /thinking 查看上次最后一轮的完整思考内容"""
+    workspace = tmp_path / "ws"
+    workspace.mkdir()
+    cfg = Config(oimate_home=tmp_path / ".oimate")
+    store = SessionStore.create(cfg.sessions_dir, session_id="thinking-resume")
+    loop = AgentLoop(
+        provider=MockModelAdapter([MockTurn(reasoning="persisted thought text", content="done")]),
+        store=store,
+        registry=ToolRegistry([]),
+        gatekeeper=Gatekeeper(cfg.policy),
+        workspace=workspace,
+        config=cfg,
+    )
+    _ = [ev async for ev in loop.run_turn("hello")]
+
+    reopened = SessionStore.open(cfg.sessions_dir, store.session_id)
+    output = io.StringIO()
+    with create_pipe_input() as pipe, create_app_session(input=pipe, output=DummyOutput()):
+        ui = TerminalUI(
+            console=Console(file=output, width=100, color_system=None, force_terminal=False)
+        )
+        resumed_loop = AgentLoop(
+            provider=MockModelAdapter([]),
+            store=reopened,
+            registry=ToolRegistry([]),
+            gatekeeper=Gatekeeper(cfg.policy),
+            workspace=workspace,
+            config=cfg,
+        )
+        pipe.send_text("/thinking\r/exit\r")
+        await ui.run(resumed_loop, resumed=True)
+
+    rendered = output.getvalue()
+    assert "▾ Last thinking (" in rendered
+    assert "persisted thought text" in rendered
+
+
+
 
 
 

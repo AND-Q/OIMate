@@ -564,17 +564,41 @@ def _format_approval_body(req: ApprovalRequest) -> Text:
     return body
 
 
-class _ThinkingStreamRenderer:
-    """极简单行思考状态渲染器：思考中展示动态进度，结束后折叠为单行耗时与字数摘要"""
+def _extract_last_turn_thinkings(events: list[SessionEvent]) -> list[str]:
+    """提取最近一轮 UserMessageEvent 之后所有非空的助手思考文本列表"""
+    last_user_idx = -1
+    for idx in range(len(events) - 1, -1, -1):
+        if isinstance(events[idx], UserMessageEvent):
+            last_user_idx = idx
+            break
+    if last_user_idx < 0:
+        return []
+    return [
+        ev.reasoning
+        for ev in events[last_user_idx + 1 :]
+        if isinstance(ev, AssistantMessageEvent) and ev.reasoning.strip()
+    ]
 
-    def __init__(self, console: Console, *, refresh_interval_s: float = 0.08) -> None:
+
+class _ThinkingStreamRenderer:
+    """思考过程渲染器：默认折叠为单行摘要，开启 expanded 后实时以暗色斜体流式输出"""
+
+    def __init__(
+        self,
+        console: Console,
+        *,
+        expanded: bool = False,
+        refresh_interval_s: float = 0.08,
+    ) -> None:
         self._console = console
-        self._use_live = console.is_terminal and not console.is_dumb_terminal
+        self._expanded = expanded
+        self._use_live = not expanded and console.is_terminal and not console.is_dumb_terminal
         self._refresh_interval_s = refresh_interval_s
         self._active = False
         self._started_at = 0.0
         self._last_refresh = 0.0
         self._chars = 0
+        self._ended_with_newline = False
         self._live: Live | None = None
 
     def _render_live(self) -> Text:
@@ -585,10 +609,28 @@ class _ThinkingStreamRenderer:
         )
 
     def feed(self, delta: str) -> None:
-        """累计思考字符数，交互式终端下按节流间隔刷新单行临时状态"""
+        """累计思考字符数；折叠模式下按节流间隔刷新单行状态，展开模式下实时流式输出"""
         if not delta:
             return
         now = time.monotonic()
+        if self._expanded:
+            if not self._active:
+                self._active = True
+                self._started_at = now
+                self._chars = 0
+                self._console.print("\n[dim italic]▾ Thinking:[/dim italic]", highlight=False)
+            self._chars += len(delta)
+            self._ended_with_newline = delta.endswith("\n")
+            self._console.print(
+                delta,
+                end="",
+                style="dim italic",
+                markup=False,
+                highlight=False,
+                soft_wrap=True,
+            )
+            return
+
         if not self._active:
             self._active = True
             self._started_at = now
@@ -612,11 +654,23 @@ class _ThinkingStreamRenderer:
             self._last_refresh = now
 
     def finish(self) -> None:
-        """擦除单行动态状态并打印永久折叠摘要，随后复位状态"""
+        """结束本次思考展示并打印摘要，随后复位状态"""
         if not self._active:
             return
         elapsed = max(0.0, time.monotonic() - self._started_at)
         chars = self._chars
+        if self._expanded:
+            self._active = False
+            self._chars = 0
+            prefix = "" if self._ended_with_newline else "\n"
+            self._ended_with_newline = False
+            self._console.print(
+                f"{prefix}[dim italic]── Thought for {elapsed:.1f}s "
+                f"({chars:,} chars) ──[/dim italic]",
+                highlight=False,
+            )
+            return
+
         had_live = self._live is not None
         if self._live is not None:
             self._live.stop()
@@ -637,6 +691,7 @@ class TerminalUI:
         self.console = console or Console()
         self._input_session: PromptSession[str] = PromptSession(history=InMemoryHistory())
         self._approval_session: PromptSession[str] = PromptSession()
+        self._show_thinking: bool = False
 
     async def approve(self, req: ApprovalRequest) -> ApprovalResponse:
         """供 Gatekeeper 调用的交互式审批弹窗，让用户选择 y 本次、a 本会话或 n 拒绝"""
@@ -697,7 +752,7 @@ class TerminalUI:
                 f"Memory:    {memory_label}\n"
                 f"Skills:    {skills_label}\n"
                 f"Prefix:    [dim]{escape_markup(loop.active_prefix_hash())}[/dim]\n"
-                f"Commands:  [dim]/help  /usage  /compact  /exit[/dim]",
+                f"Commands:  [dim]/help  /usage  /compact  /thinking  /exit[/dim]",
                 border_style="blue",
             )
         )
@@ -746,23 +801,65 @@ class TerminalUI:
             f"Cumulative usage: {_format_usage(loop.session_usage())}[/dim]"
         )
 
+    def _print_last_thinking(self, loop: AgentLoop) -> None:
+        """打印最近一轮对话的完整思考过程，多步工具调用时按步分段展示"""
+        thinkings = _extract_last_turn_thinkings(loop.store.events)
+        if not thinkings:
+            self.console.print("[dim]No thinking recorded for the last turn.[/dim]")
+            return
+        if len(thinkings) == 1:
+            text = thinkings[0]
+            self.console.print(
+                f"[dim italic]▾ Last thinking ({len(text):,} chars):[/dim italic]",
+                highlight=False,
+            )
+            self.console.print(text, style="dim italic", markup=False, highlight=False)
+            return
+        for idx, text in enumerate(thinkings, start=1):
+            self.console.print(
+                f"[dim italic]── Step {idx} ({len(text):,} chars) ──[/dim italic]",
+                highlight=False,
+            )
+            self.console.print(text, style="dim italic", markup=False, highlight=False)
+
     async def _handle_slash_command(self, cmd: str, loop: AgentLoop, session_id: str) -> bool:
-        """处理 /help、/usage、/compact、/exit（/quit 同 /exit）等命令，返回 True 表示退出主循环"""
-        verb = cmd.split()[0].lower()
+        """处理 /help、/usage、/compact、/thinking、/exit（/quit）命令，返回 True 表示退出"""
+        parts = cmd.split()
+        verb = parts[0].lower()
+        args = parts[1:]
         if verb in ("/exit", "/quit"):
             self._print_goodbye(session_id)
             return True
         if verb == "/help":
             self.console.print(
                 "[bold]Commands:[/bold]\n"
-                "  /help     Show this help message\n"
-                "  /usage    Show cumulative token & prefix cache stats\n"
-                "  /compact  Summarize conversation history to free context space\n"
-                "  /exit     Exit OIMate (resume later with `oimate resume`)"
+                "  /help               Show this help message\n"
+                "  /usage              Show cumulative token & prefix cache stats\n"
+                "  /compact            Summarize conversation history to free context space\n"
+                r"  /thinking \[on|off]  Show last turn's thinking, or toggle expanded display"
+                "\n"
+                "  /exit               Exit OIMate (resume later with `oimate resume`)"
             )
             return False
         if verb == "/usage":
             self.console.print(f"[cyan]Session usage:[/cyan] {_format_usage(loop.session_usage())}")
+            return False
+        if verb == "/thinking":
+            if not args:
+                self._print_last_thinking(loop)
+            elif len(args) == 1 and args[0].lower() == "on":
+                self._show_thinking = True
+                self.console.print(
+                    "[cyan]Thinking display:[/cyan] expanded (for subsequent turns)"
+                )
+            elif len(args) == 1 and args[0].lower() == "off":
+                self._show_thinking = False
+                self.console.print(
+                    "[cyan]Thinking display:[/cyan] collapsed "
+                    "(use /thinking to view the last turn)"
+                )
+            else:
+                self.console.print(r"[yellow]Usage: /thinking \[on|off][/yellow]")
             return False
         if verb == "/compact":
             self.console.print("[dim]Compacting context...[/dim]")
@@ -798,7 +895,7 @@ class TerminalUI:
 
     async def _run_single_turn(self, loop: AgentLoop, user_text: str) -> None:
         """执行单轮对话，订阅 AgentLoop 的事件流并渲染到终端"""
-        thinking_stream = _ThinkingStreamRenderer(self.console)
+        thinking_stream = _ThinkingStreamRenderer(self.console, expanded=self._show_thinking)
         md_stream = MarkdownStreamRenderer(self.console)
 
         try:
