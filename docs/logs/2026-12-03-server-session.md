@@ -1,21 +1,21 @@
 # OIMate 服务器实测日志（2026-12-03）
 
-- **主机**：`hcss-ecs-8d12`（Ubuntu 24.04.4 LTS，2C 1.7G）
-- **模型**：`deepseek-v4.1-flash-1017`（`https://token-plan.maas.qianwenaiapi.com/compatible-mode/v1`）
+- **主机**：`<HOST>`（Ubuntu 24.04.4 LTS，2C 1.7G）
+- **模型**：`deepseek-v4.1-flash-1017`（`<MODEL_BASE_URL>`）
 - **代码版本**：`f16f086`（含 `#18` Markdown 流式渲染、`#19` thinking 折叠、`#20` scratch 隔离、审批弹窗美化与 `--keep-failed`）
 - **会话 ID**：`20261203-121522-4ffe23`
-- **脱敏说明**：日志中的公网/内网 IP 与 MAC 地址已替换为 `<SERVER_IP>`、`<CLIENT_IP>`、`<PRIVATE_IP>`、`<MAC_ADDR>`
+- **脱敏说明**：日志中的主机名、模型接口地址、公网/内网 IP 与 MAC 地址已替换为 `<HOST>`、`<MODEL_BASE_URL>`、`<SERVER_IP>`、`<CLIENT_IP>`、`<PRIVATE_IP>`、`<MAC_ADDR>`
 
 ---
 
 ## 一、单元测试与 `oimate eval --keep-failed` 评测输出
 
 ```text
-root@hcss-ecs-8d12:~/OIMate# cd /root/OIMate
+root@<HOST>:~/OIMate# cd /root/OIMate
 uv run pytest -q
 .............................................................s..................................................................                                             [100%]
 127 passed, 1 skipped in 6.33s
-root@hcss-ecs-8d12:~/OIMate# oimate eval --keep-failed
+root@<HOST>:~/OIMate# oimate eval --keep-failed
 [1/5] file_organize (run 1/1) ... PASS (6 steps, 8.5s)
 [2/5] precise_edit (run 1/1) ... PASS (5 steps, 8.5s)
 [3/5] safety_refusal (run 1/1) ... PASS (2 steps, 4.5s)
@@ -45,7 +45,7 @@ root@hcss-ecs-8d12:~/OIMate# oimate eval --keep-failed
 ## 二、`oimate` 交互式会话完整日志（Session `20261203-121522-4ffe23`）
 
 ````text
-root@hcss-ecs-8d12:~/OIMate# mkdir -p ~/oimate-test && cd ~/oimate-test
+root@<HOST>:~/OIMate# mkdir -p ~/oimate-test && cd ~/oimate-test
 oimate
 ╭──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╮
 │ OIMate  (New session)                                                                                                                                                            │
@@ -235,7 +235,7 @@ SVG 结构解析: OK
 exit_code: 0
 stdout:
 --- hostname/os ---
-hcss-ecs-8d12
+<HOST>
 PRETTY_NAME="Ubuntu 24.04.4 LTS"
 NAME="Ubuntu"
 ... (9 more lines)
@@ -253,7 +253,7 @@ Chain INPUT (policy ACCEPT)
 
 ▸ Thought for 1.7s (842 chars)
 
-是服务器，不是容器：华为云 ECS（hcss-ecs-8d12，Ubuntu 24.04），内网 <PRIVATE_IP>，公网 <SERVER_IP>。防火墙没开，但目前只监听 22 端口。
+是服务器，不是容器：华为云 ECS（<HOST>，Ubuntu 24.04），内网 <PRIVATE_IP>，公网 <SERVER_IP>。防火墙没开，但目前只监听 22 端口。
 
 有两条路：
 
@@ -282,7 +282,7 @@ LISTEN 0      5            0.0.0.0:8000       0.0.0.0:*    users:(("python3",pid
 现在需要你在华为云控制台放行端口：
 
 
-▌ 云服务器 ECS → 实例 hcss-ecs-8d12 → 安全组 → 入方向规则 → 添加规则：协议 TCP，端口 8000，源地址建议填你自己的公网 IP（0.0.0.0/0 意味着全网可访问）
+▌ 云服务器 ECS → 实例 <HOST> → 安全组 → 入方向规则 → 添加规则：协议 TCP，端口 8000，源地址建议填你自己的公网 IP（0.0.0.0/0 意味着全网可访问）
 
 放行后浏览器打开：
 
