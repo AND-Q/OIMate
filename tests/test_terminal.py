@@ -871,8 +871,12 @@ async def test_terminal_thinking_command_works_after_resume(tmp_path: Path) -> N
     assert "persisted thought text" in rendered
 
 
-def test_markdown_stream_uses_single_blank_line_between_blocks() -> None:
+def test_markdown_stream_uses_single_blank_line_between_blocks(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """段落与列表、引用、表格、分割线之间应保持稳定单空行间距，不出现双空行"""
+    # 固定哑终端避免 StringIO 捕获到 Live 预览擦除的 ANSI 光标控制序列
+    monkeypatch.setenv("TERM", "dumb")
     buf = io.StringIO()
     console = Console(file=buf, width=70, color_system=None, force_terminal=True)
     renderer = MarkdownStreamRenderer(console, refresh_interval_s=0.0)
