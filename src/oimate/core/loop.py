@@ -41,6 +41,7 @@ from oimate.session.events import (
     AssistantMessageEvent,
     CompactionEvent,
     ErrorEvent,
+    SessionKind,
     SessionStartEvent,
     ToolResultEvent,
     UserMessageEvent,
@@ -176,6 +177,7 @@ class AgentLoop:
         workspace: Path,
         config: Config,
         system_prompt: str = DEFAULT_SYSTEM_PROMPT,
+        session_kind: SessionKind = "interactive",
     ) -> None:
         self.provider = provider # 模型适配器，负责与 LLM 交互
         self.store = store  # 会话事件存储器，负责记录所有对话与工具调用的事件
@@ -184,6 +186,7 @@ class AgentLoop:
         self.workspace = workspace.resolve() # 工作目录，所有工具调用的相对路径都基于此目录
         self.config = config # 配置对象，包含超时、最大步数等参数
         self._base_system_prompt = system_prompt # 系统提示词，作为 LLM 的初始上下文
+        self._session_kind: SessionKind = session_kind  # 会话来源类型，写入 session_start 事件
         # 生成工具规格列表，用于传递给 LLM，描述可用工具及其参数
         self._tool_specs = tool_specs_from_registry(registry)
         # 追踪本会话已读/已写文件版本，新建会话为空，resume 时从历史事件重放还原
@@ -279,6 +282,7 @@ class AgentLoop:
             model=self.provider.model,
             system_prompt=system_prompt,
             prefix_hash=prefix_hash,
+            session_kind=self._session_kind,
             tool_names=self.registry.names(),
             rule_files=rules_result.rule_files,
             memory_summary=memory_snapshot.summary_items,
@@ -434,6 +438,7 @@ class AgentLoop:
             workspace=self.workspace,
             shell_timeout_s=self.config.shell_timeout_s,
             max_output_chars=self.config.max_tool_output_chars,
+            session_id=self.store.session_id,
         )
         # 步数循环（每轮最多尝试一次自动压缩，避免摘要失败或未缩短时后续步数重复空烧）
         auto_compact_attempted = False

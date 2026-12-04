@@ -24,6 +24,7 @@ from oimate.policy.gatekeeper import Gatekeeper
 from oimate.policy.reviewer import AutoReviewer
 from oimate.providers.openai_compat import OpenAICompatAdapter
 from oimate.session.events import SessionStartEvent
+from oimate.session.search import SessionSearchIndex, SessionSearchTool
 from oimate.session.store import SessionStore, list_sessions
 from oimate.tools.base import Tool, ToolRegistry
 from oimate.tools.filesystem import EditFileTool, ReadFileTool, WriteFileTool
@@ -56,6 +57,7 @@ def build_default_registry(config: Config | None = None) -> ToolRegistry:
     )
     memory_tool = MemoryTool(memory_dir=config.memory_dir if config is not None else None)
     skills_dir = config.skills_dir if config is not None else None
+    sessions_dir = config.sessions_dir if config is not None else None
     return ToolRegistry(
         [
             ReadFileTool(),
@@ -66,6 +68,7 @@ def build_default_registry(config: Config | None = None) -> ToolRegistry:
             memory_tool,
             LoadSkillTool(skills_dir=skills_dir),
             SaveSkillTool(skills_dir=skills_dir),
+            SessionSearchTool(sessions_dir=sessions_dir),
             TodoWriteTool(),
             WebFetchTool(),
             search_tool,
@@ -234,6 +237,12 @@ def build_parser() -> argparse.ArgumentParser:
         metavar="N",
         help="Maximum number of sessions to show (default: 20, 0 for all).",
     )
+    sessions_p.add_argument(
+        "--reindex",
+        action="store_true",
+        default=False,
+        help="Force rebuild the full-text search index (search_index.db) from sessions.db.",
+    )
 
     trace_p = sub.add_parser(
         "trace",
@@ -369,6 +378,13 @@ async def _run_async(args: argparse.Namespace) -> int:
     console = Console()
     if args.command == "sessions":
         sessions_dir = resolve_oimate_home() / "sessions"
+        if args.reindex:
+            stats = SessionSearchIndex(sessions_dir).rebuild()
+            console.print(
+                f"Rebuilt search index: {stats.sessions_indexed} session(s), "
+                f"{stats.messages_indexed} message(s) ({stats.duration_ms} ms)."
+            )
+            return 0
         render_sessions_list(console, list_sessions(sessions_dir), limit=args.limit)
         return 0
 

@@ -28,6 +28,9 @@ class _BaseEvent(BaseModel):
     created_at: str = Field(default_factory=utc_now_iso)
 
 
+SessionKind = Literal["interactive", "subagent", "scheduled"]
+
+
 class SessionStartEvent(_BaseEvent):
     """会话首条事件，记录工作区、模型与冻结的静态前缀信息"""
 
@@ -39,6 +42,8 @@ class SessionStartEvent(_BaseEvent):
     system_prompt: str
     # 系统提示词与工具定义的短哈希，用来确认请求前缀没有变化
     prefix_hash: str
+    # 会话来源类型：interactive（普通交互）、subagent（子代理）、scheduled（定时任务）
+    session_kind: SessionKind = "interactive"
     tool_names: list[str] = Field(default_factory=list)
     # 会话启动时已加载并冻结的规则文件路径列表，供恢复与回放展示
     rule_files: list[str] = Field(default_factory=list)

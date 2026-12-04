@@ -314,7 +314,7 @@
 
   ![MCP stdio 工具接入流程](images/mcp-stdio-flow.png)
 
-## [ ] 23. 跨会话历史检索（`session_search`）
+## [x] 23. 跨会话历史检索（`session_search`）
 
 - **需求描述**：
   - 让助理按关键词检索过往对话（如“上周聊过的 XX 方案结论”），不引入额外依赖。
@@ -322,6 +322,14 @@
   - 按关键词返回命中的会话、片段和时间范围，并可以按会话分段翻阅；
   - 默认排除子代理会话，定时任务的会话降低排序权重；
   - 单条结果有长度上限，索引随时可以重建。
+- **实现说明**：
+  - `session/events.py`、`tools/base.py`、`core/loop.py`：`SessionStartEvent` 新增带默认值的 `session_kind: Literal["interactive", "subagent", "scheduled"] = "interactive"`（为 `#24`、`#27` 预留且兼容现有会话）；`ToolContext` 新增可选 `session_id`，由 `AgentLoop` 执行工具时注入以便默认排除当前会话。
+  - `session/search.py`（L2，零额外依赖、严守 L1/L2 边界）：
+    - `SessionSearchIndex` 管理独立派生库 `~/.oimate/sessions/search_index.db`（写 `PRAGMA application_id` 校验，只读打开 `sessions.db` 不抢主库写锁），仅索引 `user_message`（不含 `<runtime_context>`）与 `assistant_message` 正文（排除 `reasoning` 与巨型 `tool_result`）；采用 **CJK 按字加空格预处理 + 单表 FTS5 `unicode61` 短语匹配**，兼顾 1~2 字/多字中英文全走倒排索引与原文精准切片（单条片段 ≤ 240 字符）；每次检索/列表前按 `events.id` 懒增量同步，索引缺失、损坏、版本不符或源库被重置时自动全量重建。
+    - `SessionSearchTool` 实现 L1 `Tool` 协议（`name="session_search"`, `risk_level="read"` 自动放行），单工具支持 3 种动作：`action="search"`（多词 `AND` 检索，0 命中且多词时自动放宽为 `OR` 重试；默认排除当前会话与 `subagent`，`scheduled` 按 `0.3` 权重降权；支持 `since`/`until`/`workspace`/`include_subagents` 过滤）、`action="list"`（按最近活跃倒序浏览会话及 ≤ 160 字符首条预览）、`action="read"`（直读 `sessions.db`，支持 `around_seq` 锚点前后窗口与 `start_seq` 顺序分页，工具调用仅附 `[tools: ...]` 摘要，单条消息截断至 ≤ 1,200 字符并附翻页游标）。
+  - `cli.py`：将 `SessionSearchTool` 注册进默认 Agent 工具集（`oimate chat` 仍不带工具），并为 `oimate sessions` 新增 `--reindex` 手动强制重建索引命令。
+
+  ![跨会话历史检索流程](images/session-search-flow.png)
 
 ## [ ] 24. 上下文隔离子代理（`subagent`）
 
