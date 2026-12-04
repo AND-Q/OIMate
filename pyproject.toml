@@ -9,6 +9,7 @@ description = "A local-first Personal Agent built with a minimal, observable, ca
 requires-python = ">=3.12"
 dependencies = [
     "httpx>=0.28.0",
+    "mcp>=1.9.0,<2",
     "openai>=1.68.0",
     "prompt-toolkit>=3.0.50",
     "pydantic>=2.10.0",

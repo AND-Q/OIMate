@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import sys
+from collections.abc import Sequence
 from pathlib import Path
 
 from rich.console import Console
@@ -24,8 +25,9 @@ from oimate.policy.reviewer import AutoReviewer
 from oimate.providers.openai_compat import OpenAICompatAdapter
 from oimate.session.events import SessionStartEvent
 from oimate.session.store import SessionStore, list_sessions
-from oimate.tools.base import ToolRegistry
+from oimate.tools.base import Tool, ToolRegistry
 from oimate.tools.filesystem import EditFileTool, ReadFileTool, WriteFileTool
+from oimate.tools.mcp import McpManager, McpServerSpec, parse_mcp_server_name
 from oimate.tools.memory import MemoryTool
 from oimate.tools.search import GlobTool, GrepTool
 from oimate.tools.shell import ShellTool
@@ -75,15 +77,77 @@ def build_default_registry(config: Config | None = None) -> ToolRegistry:
 def build_session_setup(
     tool_names: list[str],
     config: Config | None = None,
+    extra_tools: Sequence[Tool] | None = None,
 ) -> tuple[ToolRegistry, str]:
     """按会话的工具名列表组装工具集与系统提示词；列表为空表示 oimate chat 的纯对话会话"""
-    available = {tool.name: tool for tool in build_default_registry(config).all_sorted()}
+    available: dict[str, Tool] = {
+        tool.name: tool for tool in build_default_registry(config).all_sorted()
+    }
+    for tool in extra_tools or ():
+        # 内置工具名优先，防止外部 MCP 工具覆盖内置工具
+        if tool.name not in available:
+            available[tool.name] = tool
     missing = [name for name in tool_names if name not in available]
     if missing:
         raise ValueError(f"Session uses tools that are no longer available: {', '.join(missing)}")
     registry = ToolRegistry([available[name] for name in tool_names])
     system_prompt = DEFAULT_SYSTEM_PROMPT if tool_names else CHAT_SYSTEM_PROMPT
     return registry, system_prompt
+
+
+def _build_mcp_specs(
+    config: Config,
+    workspace: Path,
+    *,
+    only_servers: set[str] | None = None,
+) -> list[McpServerSpec]:
+    """将配置中的 stdio MCP Server 转换为 L1 启动规格，按名称排序并跳过已禁用项"""
+    specs: list[McpServerSpec] = []
+    for name, srv in sorted(config.mcp_servers.items()):
+        if only_servers is not None and name not in only_servers:
+            continue
+        if not srv.enabled:
+            continue
+        if srv.cwd and srv.cwd.strip():
+            raw_cwd = Path(srv.cwd).expanduser()
+            cwd = raw_cwd.resolve() if raw_cwd.is_absolute() else (workspace / raw_cwd).resolve()
+        else:
+            cwd = workspace
+        specs.append(
+            McpServerSpec(
+                name=name,
+                command=srv.command,
+                args=tuple(srv.args),
+                cwd=cwd,
+                env_from=tuple(srv.env_from),
+                env=dict(srv.env),
+                startup_timeout_s=srv.startup_timeout_s,
+                tool_timeout_s=srv.tool_timeout_s,
+            )
+        )
+    return specs
+
+
+def _diagnose_missing_tools(
+    missing: Sequence[str],
+    config: Config,
+    mcp_manager: McpManager,
+) -> list[str]:
+    """为 resume 时缺失的每个工具生成明确原因，方便终端提示与排错"""
+    details: list[str] = []
+    for name in missing:
+        server = parse_mcp_server_name(name)
+        if server is None:
+            details.append(f"{name}: built-in tool is no longer available")
+        elif server not in config.mcp_servers:
+            details.append(f"{name}: MCP server '{server}' is not configured in config.toml")
+        elif not config.mcp_servers[server].enabled:
+            details.append(f"{name}: MCP server '{server}' is disabled in config.toml")
+        elif server in mcp_manager.failed_servers:
+            details.append(f"{name}: {mcp_manager.failed_servers[server]}")
+        else:
+            details.append(f"{name}: tool is no longer exposed by MCP server '{server}'")
+    return details
 
 
 # 主命令与子命令都支持的通用参数，对应 argparse 里的属性名
@@ -140,6 +204,12 @@ def build_parser() -> argparse.ArgumentParser:
         ),
     )
     _add_common_flags(parser, top_level=True)
+    parser.add_argument(
+        "--no-mcp",
+        action="store_true",
+        default=False,
+        help="Skip starting configured MCP servers for this new agent session.",
+    )
 
     sub = parser.add_subparsers(dest="command")
 
@@ -236,6 +306,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         parser.error(
             f"options must come after the subcommand, e.g. 'oimate {args.command} --model ...'"
         )
+    elif args.no_mcp:
+        parser.error("--no-mcp can only be used when starting a new agent session (`oimate`)")
     if args.command == "sessions" and args.limit < 0:
         parser.error("--limit must be >= 0")
     if args.command == "eval":
@@ -263,6 +335,8 @@ def _build_loop(
     workspace: Path,
     ui: TerminalUI,
     tool_names: list[str],
+    *,
+    extra_tools: Sequence[Tool] | None = None,
 ) -> AgentLoop:
     """创建模型适配器、工具注册表与 Gatekeeper，组装成 AgentLoop；找不到 API Key 时报错"""
     api_key = config.resolve_api_key()
@@ -272,7 +346,11 @@ def _build_loop(
         base_url=config.base_url,
         temperature=config.temperature,
     )
-    registry, system_prompt = build_session_setup(tool_names, config=config)
+    registry, system_prompt = build_session_setup(
+        tool_names,
+        config=config,
+        extra_tools=extra_tools,
+    )
     reviewer = AutoReviewer(provider.with_temperature(0.0))
     gatekeeper = Gatekeeper(config.policy, approval_callback=ui.approve, reviewer=reviewer)
     return AgentLoop(
@@ -381,20 +459,103 @@ async def _run_async(args: argparse.Namespace) -> int:
             if args.workspace is not None
             else Path(start_ev.workspace)
         )
-        # 按会话创建时记录的工具集恢复，纯对话会话恢复后仍然不带工具
-        loop = _build_loop(config, store, workspace, ui, start_ev.tool_names)
-        await ui.run(loop, resumed=True)
-        return 0
+        # 仅按历史会话用到的 MCP Server 按需启动，纯对话或无 MCP 的老会话零启动开销
+        needed_servers = {
+            srv
+            for name in start_ev.tool_names
+            if (srv := parse_mcp_server_name(name)) is not None
+        }
+        mcp_manager = McpManager(
+            _build_mcp_specs(config, workspace, only_servers=needed_servers)
+            if needed_servers
+            else []
+        )
+        try:
+            mcp_tools = await mcp_manager.start_all()
+            builtin_names = set(build_default_registry(config).names())
+            available_names = builtin_names | {tool.name for tool in mcp_tools}
+            missing = [name for name in start_ev.tool_names if name not in available_names]
+            resume_warnings = list(mcp_manager.warnings)
+            target_tool_names = list(start_ev.tool_names)
+
+            if missing:
+                details = _diagnose_missing_tools(missing, config, mcp_manager)
+                confirm_fn = getattr(ui, "confirm_resume_without_missing_tools", None)
+                allow_continue = (
+                    await confirm_fn(details) if callable(confirm_fn) else False
+                )
+                if not allow_continue:
+                    console.print(
+                        "[red]Resume aborted because required tools are unavailable.[/red]"
+                    )
+                    return 1
+                target_tool_names = [
+                    name for name in start_ev.tool_names if name in available_names
+                ]
+                resume_warnings.append(
+                    f"Resuming without {len(missing)} missing tool(s) (prefix cache will reset)."
+                )
+
+            active_mcp_counts: dict[str, int] = {}
+            for srv in mcp_manager.connected_servers:
+                active_mcp_counts[srv] = 0
+            for name in target_tool_names:
+                srv = parse_mcp_server_name(name)
+                if srv is not None:
+                    active_mcp_counts[srv] = active_mcp_counts.get(srv, 0) + 1
+            set_mcp_status = getattr(ui, "set_mcp_status", None)
+            if callable(set_mcp_status):
+                set_mcp_status(active_mcp_counts, resume_warnings)
+
+            # 按会话创建时记录（或确认降级后）的工具集恢复，纯对话会话恢复后仍然不带工具
+            loop = _build_loop(
+                config,
+                store,
+                workspace,
+                ui,
+                target_tool_names,
+                extra_tools=mcp_tools,
+            )
+            await ui.run(loop, resumed=True)
+            return 0
+        finally:
+            await mcp_manager.close_all()
 
     workspace = (
         args.workspace.expanduser().resolve() if args.workspace is not None else Path.cwd()
     )
-    # oimate chat 只对话、不带工具；不带子命令的 oimate 带全套内置工具
-    tool_names = [] if args.command == "chat" else build_default_registry().names()
-    store = SessionStore.create(config.sessions_dir)
-    loop = _build_loop(config, store, workspace, ui, tool_names)
-    await ui.run(loop, resumed=False)
-    return 0
+    # oimate chat 只对话、不带工具；不带子命令的 oimate 带全套内置工具与启用的 MCP 工具
+    if args.command == "chat":
+        store = SessionStore.create(config.sessions_dir)
+        loop = _build_loop(config, store, workspace, ui, [])
+        await ui.run(loop, resumed=False)
+        return 0
+
+    mcp_manager = McpManager(
+        [] if args.no_mcp else _build_mcp_specs(config, workspace)
+    )
+    try:
+        mcp_tools = await mcp_manager.start_all()
+        builtin_names = build_default_registry(config).names()
+        builtin_set = set(builtin_names)
+        extra_unique = [tool for tool in mcp_tools if tool.name not in builtin_set]
+        tool_names = sorted([*builtin_names, *(tool.name for tool in extra_unique)])
+        set_mcp_status = getattr(ui, "set_mcp_status", None)
+        if callable(set_mcp_status):
+            set_mcp_status(mcp_manager.connected_servers, mcp_manager.warnings)
+        store = SessionStore.create(config.sessions_dir)
+        loop = _build_loop(
+            config,
+            store,
+            workspace,
+            ui,
+            tool_names,
+            extra_tools=extra_unique,
+        )
+        await ui.run(loop, resumed=False)
+        return 0
+    finally:
+        await mcp_manager.close_all()
 
 
 def main(argv: list[str] | None = None) -> None:

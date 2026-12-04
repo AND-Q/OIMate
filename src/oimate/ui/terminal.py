@@ -7,6 +7,7 @@ import contextlib
 import json
 import shlex
 import time
+from collections.abc import Mapping, Sequence
 from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -45,6 +46,7 @@ from oimate.session.events import (
     UserMessageEvent,
 )
 from oimate.session.store import SessionSummary
+from oimate.tools.mcp import MCP_TOOL_PREFIX, parse_mcp_server_name
 from oimate.ui.markdown_stream import MarkdownStreamRenderer
 
 if TYPE_CHECKING:
@@ -704,6 +706,48 @@ class TerminalUI:
         self._input_session: PromptSession[str] = PromptSession(history=InMemoryHistory())
         self._approval_session: PromptSession[str] = PromptSession()
         self._show_thinking: bool = False
+        self._mcp_servers: dict[str, int] = {}
+        self._startup_warnings: list[str] = []
+
+    def set_mcp_status(
+        self,
+        connected_servers: Mapping[str, int],
+        warnings: Sequence[str] = (),
+    ) -> None:
+        """记录启动阶段已连接的 MCP Server 统计与告警，供启动面板展示"""
+        self._mcp_servers = dict(connected_servers)
+        self._startup_warnings = list(warnings)
+
+    async def confirm_resume_without_missing_tools(self, missing_details: Sequence[str]) -> bool:
+        """resume 缺少工具时展示原因，交互终端询问是否剔除缺失工具继续，非交互直接返回 False"""
+        body = Text()
+        body.append(
+            "Some tools from this session are currently unavailable:\n",
+            style="bold yellow",
+        )
+        for line in missing_details:
+            body.append(f"  • {line}\n")
+        if body.plain.endswith("\n"):
+            body.right_crop(1)
+        self.console.print(Panel(body, title="Missing Tools on Resume", border_style="yellow"))
+
+        if not self.console.is_terminal:
+            return False
+
+        while True:
+            try:
+                raw = (
+                    await self._approval_session.prompt_async(
+                        "Continue without missing tools? [y/N] > "
+                    )
+                ).strip().lower()
+            except (EOFError, KeyboardInterrupt):
+                return False
+            if raw in ("y", "yes"):
+                return True
+            if raw in ("", "n", "no"):
+                return False
+            self.console.print("[dim]Please enter y or n.[/dim]")
 
     async def approve(self, req: ApprovalRequest) -> ApprovalResponse:
         """供 Gatekeeper 调用的交互式审批弹窗，让用户选择 y 本次允许或 n 拒绝"""
@@ -729,8 +773,14 @@ class TerminalUI:
         start_ev = loop.ensure_started()
         mode_label = "Resumed session" if resumed else "New session"
         # 会话记录里没有工具的就是 oimate chat 创建的纯对话会话
-        if start_ev.tool_names:
-            session_mode = f"agent ({', '.join(start_ev.tool_names)})"
+        active_tools = loop.registry.names()
+        if active_tools:
+            mcp_tool_count = sum(1 for name in active_tools if name.startswith(MCP_TOOL_PREFIX))
+            builtin_count = len(active_tools) - mcp_tool_count
+            if mcp_tool_count > 0:
+                session_mode = f"agent ({builtin_count} built-in, {mcp_tool_count} MCP)"
+            else:
+                session_mode = f"agent ({', '.join(active_tools)})"
         else:
             session_mode = "chat (no tools)"
         rule_files = loop.active_rule_files()
@@ -749,9 +799,24 @@ class TerminalUI:
             skills_label = escape_markup(", ".join(skill_names))
         else:
             skills_label = "[dim]none[/dim]"
+        mcp_counts = dict(self._mcp_servers)
+        if not mcp_counts:
+            # 未显式注入状态时，从当前注册的工具名推断已接入的 MCP Server 统计
+            for name in active_tools:
+                srv = parse_mcp_server_name(name)
+                if srv is not None:
+                    mcp_counts[srv] = mcp_counts.get(srv, 0) + 1
+        if mcp_counts:
+            mcp_parts = [
+                f"{srv} ({cnt} {'tool' if cnt == 1 else 'tools'})"
+                for srv, cnt in sorted(mcp_counts.items())
+            ]
+            mcp_label = escape_markup(", ".join(mcp_parts))
+        else:
+            mcp_label = "[dim]none[/dim]"
         approval_line = (
             f"Approval:  [cyan]{loop.gatekeeper.approval_mode}[/cyan]\n"
-            if start_ev.tool_names
+            if active_tools
             else ""
         )
         self.console.print(
@@ -765,12 +830,13 @@ class TerminalUI:
                 f"Rules:     {rules_label}\n"
                 f"Memory:    {memory_label}\n"
                 f"Skills:    {skills_label}\n"
+                f"MCP:       {mcp_label}\n"
                 f"Prefix:    [dim]{escape_markup(loop.active_prefix_hash())}[/dim]\n"
                 f"Commands:  [dim]/help  /usage  /compact  /thinking  /mode  /exit[/dim]",
                 border_style="blue",
             )
         )
-        for warning in loop.context_warnings:
+        for warning in (*loop.context_warnings, *self._startup_warnings):
             self.console.print(f"[yellow]⚠ {escape_markup(warning)}[/yellow]")
 
         if resumed:

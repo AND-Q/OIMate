@@ -3,11 +3,12 @@
 from __future__ import annotations
 
 import os
+import re
 import tomllib
 from pathlib import Path
 from typing import Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 
 class PolicyConfig(BaseModel):
@@ -28,6 +29,40 @@ class WebSearchConfig(BaseModel):
     timeout_s: float = Field(default=20.0, gt=0.0, le=60.0)
 
 
+_MCP_SERVER_NAME_RE = re.compile(r"^[A-Za-z0-9_-]{1,32}$")
+
+
+class McpServerConfig(BaseModel):
+    """单个 stdio MCP Server 的配置，敏感密钥通过 env_from 按变量名从环境透传"""
+
+    command: str
+    args: list[str] = Field(default_factory=list)
+    enabled: bool = True
+    cwd: str | None = None
+    env_from: list[str] = Field(default_factory=list)
+    env: dict[str, str] = Field(default_factory=dict)
+    startup_timeout_s: float = Field(default=15.0, gt=0.0, le=120.0)
+    tool_timeout_s: float = Field(default=60.0, gt=0.0, le=600.0)
+
+    @field_validator("command")
+    @classmethod
+    def _validate_command(cls, value: str) -> str:
+        cleaned = value.strip()
+        if not cleaned:
+            raise ValueError("MCP server command must not be empty.")
+        return cleaned
+
+    @field_validator("env_from")
+    @classmethod
+    def _validate_env_from(cls, values: list[str]) -> list[str]:
+        cleaned: list[str] = []
+        for item in values:
+            name = item.strip()
+            if name:
+                cleaned.append(name)
+        return cleaned
+
+
 class Config(BaseModel):
     """OIMate 运行时配置，API Key 只从环境变量读取，不落盘保存"""
 
@@ -43,6 +78,21 @@ class Config(BaseModel):
     temperature: float | None = None
     policy: PolicyConfig = Field(default_factory=PolicyConfig)
     web_search: WebSearchConfig = Field(default_factory=WebSearchConfig)
+    mcp_servers: dict[str, McpServerConfig] = Field(default_factory=dict)
+
+    @field_validator("mcp_servers")
+    @classmethod
+    def _validate_mcp_server_names(
+        cls,
+        servers: dict[str, McpServerConfig],
+    ) -> dict[str, McpServerConfig]:
+        for name in servers:
+            if "__" in name or not _MCP_SERVER_NAME_RE.match(name):
+                raise ValueError(
+                    f"Invalid MCP server name '{name}': "
+                    "must match ^[A-Za-z0-9_-]{1,32}$ and must not contain '__'."
+                )
+        return servers
 
     @property
     def sessions_dir(self) -> Path:
@@ -117,6 +167,9 @@ def load_config(
             for k in ("provider", "base_url", "api_key_env", "timeout_s"):
                 if k in search_tbl:
                     web_search_data[k] = search_tbl[k]
+        mcp_tbl = raw_toml.get("mcp")
+        if isinstance(mcp_tbl, dict) and "servers" in mcp_tbl:
+            data["mcp_servers"] = mcp_tbl["servers"]
         for k in (
             "base_url",
             "model",
@@ -128,6 +181,7 @@ def load_config(
             "max_tool_output_chars",
             "temperature",
             "policy",
+            "mcp_servers",
         ):
             # [model] 分组和扁平的 model 键同名，分组已在上面处理过，这里跳过，避免整张表写进 model
             if k == "model" and isinstance(raw_toml.get(k), dict):

@@ -238,6 +238,8 @@ class Gatekeeper:
             user_message=user_message,
             tool_name=tool.name,
             arguments=arguments,
+            # 仅对外部 MCP 工具附带截断描述，帮助审查模型理解未知工具用途
+            tool_description=tool.description if tool.name.startswith("mcp__") else "",
         )
         if review.decision == "allow":
             return ApprovalDecision(

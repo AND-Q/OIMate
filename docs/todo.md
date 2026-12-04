@@ -298,7 +298,7 @@
 
   ![自动审查模式流程](images/auto-review-flow.png)
 
-## [ ] 22. MCP 工具接入（stdio）
+## [x] 22. MCP 工具接入（stdio）
 
 - **需求描述**：
   - 通过标准 MCP 协议接入外部工具，同时不破坏分层、安全审批和会话恢复。
@@ -306,6 +306,13 @@
   - 按配置启动 MCP Server 并发现其工具，各个 Server 的启动和关闭互不影响；
   - MCP 工具与内置工具一样经过审批和超长输出落盘；
   - 会话内工具列表保持不变；`resume` 时依赖的 MCP 服务未启动或工具缺失，要给出明确提示和处理方式。
+- **实现说明**：
+  - `pyproject.toml` & `config.py`：引入官方 Python `mcp` SDK 依赖（运行期按需延迟导入，未配置 MCP 或 `chat`/`eval`/`trace`/`sessions`/`--no-mcp` 时零导入、零子进程）；新增 `McpServerConfig` 与 `[mcp.servers.<name>]` 解析（支持 `command`、`args`、`enabled`、`cwd`、`env_from`、`env`、`startup_timeout_s`、`tool_timeout_s`），校验 Server 名称为 `^[A-Za-z0-9_-]{1,32}$` 且不含 `__`。
+  - `tools/mcp.py`（L1，零 L0/L2/L3 依赖）：`McpServerConnection` 采用“一 Server 一独立 `asyncio.Task`”在同一 Task 内进入与退出 `stdio_client` + `ClientSession`，彻底规避 `anyio` 跨 Task 关闭异常；通过最小安全环境变量白名单 + `env_from` + `env` 隔离宿主密钥；子进程 `stderr` 重定向至临时文件不污染终端并在报错时附末尾诊断；支持 `nextCursor` 分页发现、每 Server 独立 `asyncio.Lock` 串行调用与 `tool_timeout_s` 超时保护；`McpToolAdapter` 实现 L1 `Tool` 协议，统一 `risk_level="exec"`（不信任远端 `readOnlyHint`），公开命名采用 `mcp__<server>__<tool>`（非法字符替换或超 64 字符时追加 12 位确定性 SHA-256 哈希，调用远端保留原始名）；`McpManager` 并发独立启停，单点失败仅记告警不阻断其余 Server。
+  - `policy/reviewer.py` & `policy/gatekeeper.py`：`auto` 模式下审查 `mcp__*` 工具时附带截断至 300 字符的工具 `description`（置入 `<tool_call>` 不可信区），写/发/删及副作用不明操作一律 `deny` 升级人工 `[y/n]`；`manual` 模式逐条人工确认；同时支持 `[policy].allow_tools` / `deny_tools` 精确控制。超长输出落盘、Doom-Loop 与 `oimate trace` 由 L2 原生复用。
+  - `cli.py` & `ui/terminal.py`：新增 `oimate --no-mcp` 临时跳过开关；会话内工具列表冻结（忽略会话期 `tools/list_changed`）；`oimate resume` 仅按原 `session_start.tool_names` 按需启动所需 MCP Server 并精确筛选还原以保持 `prefix_hash` 不变，工具缺失时展示具体原因（未配置 / 已禁用 / 启动失败 / 已移除），交互终端询问 `Continue without missing tools? [y/N]`（选 `y` 剔除缺失工具继续并提示 Prefix Cache 重建，非交互中止）；退出走 `try ... finally: close_all()` 兜底回收；终端启动面板新增 `MCP:` 行与下方黄色告警，接入 MCP 时 `Mode:` 简写为 `agent (N built-in, M MCP)` 防刷屏。
+
+  ![MCP stdio 工具接入流程](images/mcp-stdio-flow.png)
 
 ## [ ] 23. 跨会话历史检索（`session_search`）
 
