@@ -396,6 +396,11 @@
 
   ![IM 通道与统一常驻后台服务流程](images/im-feishu-flow.png)
 
+> [!NOTE]
+> **开始 `#28` 前的收尾提醒（2026-12-06 飞书夜间实测）**：
+> - 先提醒用户从服务器取出昨晚手机飞书继续实测的对话/运行日志（如 `OIMATE_HOME=/tmp/oimate-im-test uv run oimate sessions --all` / `oimate trace`）；
+> - 确认归档或验收完毕后，提醒清理服务器上的临时测试目录 `rm -rf /tmp/oimate-im-test`。
+
 ## [ ] 28. 混合检索增强记忆
 
 - **需求描述**：

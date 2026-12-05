@@ -44,6 +44,7 @@ from oimate.im.service import (
     load_env_file,
     render_launchd_plist,
     render_systemd_unit,
+    resolve_oimate_command,
 )
 from oimate.providers.base import TokenUsage, ToolCall
 from oimate.session.events import SessionStartEvent, ToolResultEvent
@@ -1104,6 +1105,24 @@ def test_service_file_rendering_and_env_file_loader(
         __import__("os").environ["OIMATE_ENV_A"] == "from_file"
         and __import__("os").environ["OIMATE_ENV_B"] == "from_shell"
     )
+
+
+def test_resolve_oimate_command_prefers_active_venv_sibling(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """resolve_oimate_command 应优先选用当前 sys.executable 同目录下的 oimate，避免误用旧全局版本"""
+    venv_bin = tmp_path / "venv" / "bin"
+    venv_bin.mkdir(parents=True)
+    fake_py = venv_bin / "python"
+    fake_py.write_text("#!/bin/sh\n", encoding="utf-8")
+    fake_oimate = venv_bin / "oimate"
+    fake_oimate.write_text("#!/bin/sh\n", encoding="utf-8")
+    fake_oimate.chmod(0o755)
+
+    monkeypatch.setattr("oimate.im.service.sys.executable", str(fake_py))
+    monkeypatch.setattr("oimate.im.service.shutil.which", lambda _n: "/usr/local/bin/stale-oimate")
+    assert resolve_oimate_command() == [str(fake_oimate.resolve())]
 
 
 def test_cli_serve_exit_code_for_systemd_vs_launchd(

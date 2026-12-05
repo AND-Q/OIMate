@@ -66,7 +66,10 @@ def load_env_file(
 
 
 def resolve_oimate_command() -> list[str]:
-    """解析后台服务应拉起的 oimate 命令（优先已安装的 oimate 可执行文件，否则回退 python -m）"""
+    """解析后台服务拉起的 oimate 命令（优先当前环境同目录可执行文件，其次 PATH，最后 python -m）"""
+    sibling = Path(sys.executable).parent / "oimate"
+    if sibling.is_file() and os.access(sibling, os.X_OK):
+        return [str(sibling.resolve())]
     found = shutil.which("oimate")
     if found:
         return [str(Path(found).resolve())]
