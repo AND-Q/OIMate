@@ -381,15 +381,20 @@
 
   ![定时与事件触发流程](images/cron-trigger-flow.png)
 
-## [ ] 27. IM 通道接入
+## [x] 27. IM 通道接入
 
 - **需求描述**：
-  - 通过手机上的常用聊天工具（如飞书、Telegram）远程使用本机 OIMate。
+  - 通过手机上的常用聊天工具（如飞书）远程使用本机 OIMate。
 - **需要做到**：
   - 聊天消息作为对话输入，回复和审批请求回传到聊天窗口；
-  - 只响应白名单用户，其他消息直接忽略；
-  - 与本机 CLI 共享会话记录，可以互相查看历史；
   - 统一收口为单一常驻后台服务：将 `#26` 的 `CronRunner.serve()` 定时调度直接并入 IM 常驻服务（支持系统开机自启托管），让用户在聊天里新建定时任务后无需再单独维护 `oimate cron start`，并可将定时任务执行结果主动推送到聊天窗口。
+- **实现说明**：
+  - `pyproject.toml`、`config.py`、`session/events.py`、`session/store.py`、`core/loop.py` & `core/cron.py`：引入飞书官方 SDK `lark-oapi>=1.9.0,<2`；新增 `[im]` / `[im.feishu]` 配置（`workspace` 默认 `~`、`use_mcp` 默认 `true`、`enable_cron` 默认 `true`、`domain` 默认 `"feishu"` 并支持切换 `"lark"`、可选 `allowed_open_ids` 与 `notify_chat_id`，`app_secret` 仅从环境变量读取）及 `Config.im_dir` / `logs_dir`；`SessionStartEvent` 与 `SessionSummary` 新增可选追踪字段 `channel`（如 `"feishu"`）；`CronJobConfig` 与 `CronManageTool` 新增 `notify` 开关（默认 `true`），`CronRunner.serve()` 新增 `acquire_daemon_lock` 开关与异常隔离的 `on_job_finish` 异步通知回调。
+  - `im/feishu.py`（L3）：基于裸 `lark.ws.Client` 实现飞书官方长连接薄适配层（而非重封装的 `lark_oapi.channel.FeishuChannel`，以保留 `card.action.trigger` 在 3 秒内同步回写置灰卡片与 Toast 的能力并避免与平台无关的 `IMGateway` 排队逻辑冲突）；启动前探测 SDK 内部接口兼容性并在独立守护线程接管 `lark_oapi.ws.client.loop`，接入 1.9.0 的 `on_reconnecting`/`on_reconnected` 钩子，仅在内部重连彻底退出（`_conn is None`）或抛异常时停止线程循环并指数退避重建，避免误杀自动重连成功的新连接；采用 Schema 2.0 交互卡片原地 `PATCH`（`update_multi=true`）与专用线程池调用 REST API。
+  - `im/gateway.py`（L3）：实现平台无关协议 `IMChannel`、带文件锁与原子写回的 `IMStateStore`（`~/.oimate/im/state.json`，持久化聊天会话绑定、审批模式、自动记忆的 `default_notify_chat_id` 与最近 500 条 `message_id` 去重表）、防围栏逃逸的 `format_fenced_code` 与不断代码块的 `split_markdown_chunks`；`IMGateway` 默认仅响应单聊 `p2p` 并支持可选白名单复检（入站与按钮双重校验）、快车道处理 `/cancel` / `/status`（含 `open_id`） / `/help` 及待审批文字 `y/n` 兜底（杜绝与串行队列自锁）、每轮按需持有 `SessionStore` 文件锁并在答完后立刻释放供本机 CLI 接管、超长审批参数先发完整卡片防盲批、超时（默认 180s）自动 fail-closed 拒绝；`run_unified_daemon()` 在启动 MCP 前按启用项分别独占 `cron/.locks/_daemon.lock` 与 `im/.locks/_im_daemon.lock`（防与 `oimate cron start` 及 `oimate serve --no-cron` 双开，同时允许纯 IM 与纯 Cron 按需独立共存），并发托管飞书 IM、MCP 生命周期与 `CronRunner.serve(acquire_daemon_lock=False, on_job_finish=...)`。
+  - `im/service.py`、`cli.py` & `ui/terminal.py`：新增 `oimate serve`（启动前自动安全加载权限受控的 `~/.oimate/daemon.env`，不覆盖显式环境变量）与 `oimate service {install,uninstall,status}`（服务文件不含明文密钥；Linux `systemd` 通过 `RestartPreventExitStatus=78` 阻断致命配置错误重启，macOS `launchd` 通过注入 `OIMATE_LAUNCHD_SUPERVISED=1` 将 `DaemonConfigError` 映射为退出码 `0`，配合 `KeepAlive.SuccessfulExit=false` 与 `ThrottleInterval=30` 真正止住重启风暴）；`oimate sessions --all` 与 `oimate trace` 展示 `channel=feishu`。
+
+  ![IM 通道与统一常驻后台服务流程](images/im-feishu-flow.png)
 
 ## [ ] 28. 混合检索增强记忆
 

@@ -63,6 +63,92 @@ class McpServerConfig(BaseModel):
         return cleaned
 
 
+class FeishuConfig(BaseModel):
+    """飞书通道配置，App Secret 仅从环境变量读取，不落盘保存"""
+
+    enabled: bool = False
+    domain: Literal["feishu", "lark"] = "feishu"
+    app_id: str = ""
+    app_id_env: str | None = None
+    app_secret_env: str = "FEISHU_APP_SECRET"
+    allowed_open_ids: list[str] = Field(default_factory=list)
+    notify_chat_id: str = ""
+
+    @field_validator("app_id", "app_secret_env", "notify_chat_id")
+    @classmethod
+    def _strip_text(cls, value: str) -> str:
+        return value.strip()
+
+    @field_validator("app_id_env")
+    @classmethod
+    def _strip_optional_text(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        cleaned = value.strip()
+        return cleaned or None
+
+    @field_validator("allowed_open_ids")
+    @classmethod
+    def _clean_allowed_open_ids(cls, values: list[str]) -> list[str]:
+        cleaned: list[str] = []
+        seen: set[str] = set()
+        for item in values:
+            uid = item.strip()
+            if uid and uid not in seen:
+                seen.add(uid)
+                cleaned.append(uid)
+        return cleaned
+
+    def resolve_app_id(self) -> str:
+        """按配置解析飞书 App ID，支持 OIMATE_FEISHU_APP_ID 与 app_id_env 间接读取"""
+        if env_override := os.environ.get("OIMATE_FEISHU_APP_ID", "").strip():
+            return env_override
+        if self.app_id_env:
+            val = os.environ.get(self.app_id_env, "").strip()
+            if not val:
+                raise RuntimeError(
+                    f"Feishu App ID not found in environment variable '{self.app_id_env}'."
+                )
+            return val
+        if self.app_id:
+            return self.app_id
+        raise RuntimeError(
+            "Feishu app_id is not configured. Set [im.feishu].app_id in config.toml "
+            "or export OIMATE_FEISHU_APP_ID."
+        )
+
+    def resolve_app_secret(self) -> str:
+        """按环境变量名读取飞书 App Secret，缺失时给出明确提示"""
+        env_name = self.app_secret_env or "FEISHU_APP_SECRET"
+        secret = os.environ.get(env_name, "").strip()
+        if not secret:
+            raise RuntimeError(
+                f"Feishu App Secret not found in environment variable '{env_name}'. "
+                f"Please export {env_name}=<your-secret> before running `oimate serve`."
+            )
+        return secret
+
+
+class ImConfig(BaseModel):
+    """IM 通道与统一常驻服务的运行配置"""
+
+    workspace: str = "~"
+    approval_timeout_s: int = Field(default=180, ge=10, le=3600)
+    use_mcp: bool = True
+    enable_cron: bool = True
+    feishu: FeishuConfig = Field(default_factory=FeishuConfig)
+
+    @field_validator("workspace")
+    @classmethod
+    def _validate_workspace(cls, value: str) -> str:
+        cleaned = value.strip()
+        return cleaned or "~"
+
+    def resolved_workspace(self) -> Path:
+        """返回展开用户主目录并规范化后的 IM 默认工作区路径"""
+        return Path(self.workspace).expanduser().resolve()
+
+
 class Config(BaseModel):
     """OIMate 运行时配置，API Key 只从环境变量读取，不落盘保存"""
 
@@ -80,6 +166,7 @@ class Config(BaseModel):
     policy: PolicyConfig = Field(default_factory=PolicyConfig)
     web_search: WebSearchConfig = Field(default_factory=WebSearchConfig)
     mcp_servers: dict[str, McpServerConfig] = Field(default_factory=dict)
+    im: ImConfig = Field(default_factory=ImConfig)
 
     @field_validator("mcp_servers")
     @classmethod
@@ -110,6 +197,14 @@ class Config(BaseModel):
     @property
     def cron_dir(self) -> Path:
         return self.oimate_home / "cron"
+
+    @property
+    def im_dir(self) -> Path:
+        return self.oimate_home / "im"
+
+    @property
+    def logs_dir(self) -> Path:
+        return self.oimate_home / "logs"
 
     def resolve_api_key(self) -> str:
         """按配置中的变量名从环境变量读取 API Key"""
@@ -176,6 +271,9 @@ def load_config(
         mcp_tbl = raw_toml.get("mcp")
         if isinstance(mcp_tbl, dict) and "servers" in mcp_tbl:
             data["mcp_servers"] = mcp_tbl["servers"]
+        im_tbl = raw_toml.get("im")
+        if isinstance(im_tbl, dict):
+            data["im"] = im_tbl
         for k in (
             "base_url",
             "model",
@@ -227,6 +325,22 @@ def load_config(
         web_search_data["api_key_env"] = env_search_key_env
     if web_search_data:
         data["web_search"] = web_search_data
+
+    # 允许通过环境变量覆盖飞书域名与密钥变量名
+    im_raw = data.get("im")
+    im_dict = dict(im_raw) if isinstance(im_raw, dict) else {}
+    feishu_raw = im_dict.get("feishu")
+    feishu_dict = dict(feishu_raw) if isinstance(feishu_raw, dict) else {}
+    im_changed = False
+    if env_feishu_domain := os.environ.get("OIMATE_FEISHU_DOMAIN", "").strip():
+        feishu_dict["domain"] = env_feishu_domain
+        im_changed = True
+    if env_feishu_secret_env := os.environ.get("OIMATE_FEISHU_APP_SECRET_ENV", "").strip():
+        feishu_dict["app_secret_env"] = env_feishu_secret_env
+        im_changed = True
+    if im_changed:
+        im_dict["feishu"] = feishu_dict
+        data["im"] = im_dict
 
     # CLI 命令行参数优先级最高
     if base_url_override:

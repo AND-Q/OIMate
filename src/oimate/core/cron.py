@@ -13,7 +13,7 @@ import secrets
 import tempfile
 import time
 import tomllib
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import AbstractAsyncContextManager
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -397,6 +397,7 @@ class CronJobConfig(BaseModel):
     max_steps: int | None = Field(default=None, ge=1, le=200)
     timeout_s: int = Field(default=DEFAULT_CRON_TIMEOUT_S, ge=5, le=86_400)
     use_mcp: bool = False
+    notify: bool = True
     model: str | None = None
 
     @field_validator("name")
@@ -523,6 +524,8 @@ def _render_jobs_toml(jobs: list[CronJobConfig]) -> str:
             lines.append(f"timeout_s = {job.timeout_s}")
         if job.use_mcp:
             lines.append("use_mcp = true")
+        if not job.notify:
+            lines.append("notify = false")
         if job.model:
             lines.append(f"model = {_toml_string(job.model)}")
         blocks.append("\n".join(lines))
@@ -1131,23 +1134,30 @@ class CronRunner:
         self,
         *,
         on_log: Callable[[str], None] | None = None,
+        on_job_finish: Callable[[CronJobConfig, CronRunRecord], Awaitable[None] | None]
+        | None = None,
         stop_event: asyncio.Event | None = None,
         now_fn: Callable[[], datetime] | None = None,
         max_sleep_s: float = _DAEMON_MAX_SLEEP_S,
+        acquire_daemon_lock: bool = True,
     ) -> None:
-        """运行前台常驻调度循环：持有 _daemon.lock 防双实例，每分钟热加载配置并异步派发任务"""
-        daemon_lock_path = _cron_lock_path(self.cron_dir, "_daemon.lock")
-        daemon_lock = FileLock(daemon_lock_path, owner="cron-daemon")
-        try:
-            daemon_lock.acquire(timeout=0.0)
-        except SessionLockError as exc:
-            holder = read_lock_holder(daemon_lock_path)
-            holder_desc = f" ({holder.format_brief()})" if holder and holder.format_brief() else ""
-            raise SessionLockError(
-                f"Another OIMate cron daemon is already running{holder_desc}.",
-                lock_path=daemon_lock_path,
-                holder=holder,
-            ) from exc
+        """运行前台常驻调度循环：可选持有 _daemon.lock 防双实例，每分钟热加载配置并异步派发任务"""
+        daemon_lock: FileLock | None = None
+        if acquire_daemon_lock:
+            daemon_lock_path = _cron_lock_path(self.cron_dir, "_daemon.lock")
+            daemon_lock = FileLock(daemon_lock_path, owner="cron-daemon")
+            try:
+                daemon_lock.acquire(timeout=0.0)
+            except SessionLockError as exc:
+                holder = read_lock_holder(daemon_lock_path)
+                holder_desc = (
+                    f" ({holder.format_brief()})" if holder and holder.format_brief() else ""
+                )
+                raise SessionLockError(
+                    f"Another OIMate cron daemon is already running{holder_desc}.",
+                    lock_path=daemon_lock_path,
+                    holder=holder,
+                ) from exc
 
         def _log(msg: str) -> None:
             if on_log is not None:
@@ -1166,6 +1176,15 @@ class CronRunner:
                 f"[{slot_iso}] Finished job '{job.name}': status={rec.status} "
                 f"({rec.duration_s:.1f}s, {rec.steps} steps{sid_part})"
             )
+            if on_job_finish is not None:
+                try:
+                    maybe_awaitable = on_job_finish(job, rec)
+                    if maybe_awaitable is not None:
+                        await maybe_awaitable
+                except asyncio.CancelledError:
+                    raise
+                except Exception as exc:
+                    _log(f"[{slot_iso}] Warning: on_job_finish failed for '{job.name}': {exc}")
             return rec
 
         try:
@@ -1212,7 +1231,8 @@ class CronRunner:
                 for task in list(active_tasks):
                     task.cancel()
                 await asyncio.gather(*active_tasks, return_exceptions=True)
-            daemon_lock.release()
+            if daemon_lock is not None:
+                daemon_lock.release()
 
 
 def _format_next_run(job: CronJobConfig, now: datetime) -> str:
@@ -1243,6 +1263,8 @@ def _format_job_detail(job: CronJobConfig, now: datetime) -> str:
         parts.append(f"timeout_s={job.timeout_s}")
     if job.use_mcp:
         parts.append("use_mcp=True")
+    if not job.notify:
+        parts.append("notify=False")
     return " | ".join(parts)
 
 
@@ -1339,6 +1361,13 @@ class CronManageTool:
                     "Whether to start configured MCP servers for this job (default: false)."
                 ),
             },
+            "notify": {
+                "type": "boolean",
+                "description": (
+                    "Whether to push execution results to IM when running under `oimate serve` "
+                    "(default: true)."
+                ),
+            },
         },
         "required": ["action"],
         "additionalProperties": False,
@@ -1429,6 +1458,7 @@ class CronManageTool:
                     "max_steps",
                     "timeout_s",
                     "use_mcp",
+                    "notify",
                 ):
                     if key in arguments and arguments[key] is not None:
                         payload[key] = arguments[key]
@@ -1447,8 +1477,9 @@ class CronManageTool:
                     content=(
                         f"Created cron job in {self._cron_dir / JOBS_FILENAME}:\n"
                         f"{_format_job_detail(created, now)}\n"
-                        f"Run now with `oimate cron run {created.name}` or start scheduler "
-                        "with `oimate cron start`."
+                        f"It will be picked up automatically by `oimate serve` / "
+                        f"`oimate cron start`, or test immediately with "
+                        f"`oimate cron run {created.name}`."
                     )
                 )
 
@@ -1465,6 +1496,7 @@ class CronManageTool:
                 "max_steps",
                 "timeout_s",
                 "use_mcp",
+                "notify",
             ):
                 if key in arguments and arguments[key] is not None:
                     updates[key] = arguments[key]

@@ -186,6 +186,7 @@ class AgentLoop:
         parent_call_id: str | None = None,
         subagent_label: str | None = None,
         scheduled_job: str | None = None,
+        channel: str | None = None,
     ) -> None:
         self.provider = provider # 模型适配器，负责与 LLM 交互
         self.store = store  # 会话事件存储器，负责记录所有对话与工具调用的事件
@@ -199,6 +200,7 @@ class AgentLoop:
         self._parent_call_id = parent_call_id
         self._subagent_label = subagent_label
         self._scheduled_job = scheduled_job
+        self._channel = channel
         # 为需要复用主会话运行时的工具（如 subagent）补齐 provider 与父工具集，不引入循环导入
         all_tools = registry.all_sorted()
         for tool in all_tools:
@@ -310,6 +312,7 @@ class AgentLoop:
             parent_call_id=self._parent_call_id,
             subagent_label=self._subagent_label,
             scheduled_job=self._scheduled_job,
+            channel=self._channel,
             tool_names=self.registry.names(),
             rule_files=rules_result.rule_files,
             memory_summary=memory_snapshot.summary_items,

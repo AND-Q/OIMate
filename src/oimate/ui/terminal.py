@@ -90,6 +90,8 @@ def render_sessions_list(
     for summary in visible:
         if show_kind:
             detail_parts: list[str] = []
+            if summary.channel:
+                detail_parts.append(f"channel={summary.channel}")
             if summary.scheduled_job:
                 detail_parts.append(f"job={summary.scheduled_job}")
             if summary.parent_session_id:
@@ -303,6 +305,8 @@ def render_session_trace(console: Console, events: list[SessionEvent]) -> None:
             prefix_chain.append(ev.prefix_hash)
 
     extra_header_lines: list[str] = []
+    if start.channel:
+        extra_header_lines.append(f"Channel:   [magenta]{escape_markup(start.channel)}[/magenta]")
     if start.session_kind != "interactive":
         extra_header_lines.append(f"Kind:      {escape_markup(start.session_kind)}")
     if start.scheduled_job:

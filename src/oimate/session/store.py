@@ -250,6 +250,7 @@ class SessionSummary:
     parent_session_id: str | None = None
     subagent_label: str | None = None
     scheduled_job: str | None = None
+    channel: str | None = None
 
 
 class SessionStore:
@@ -528,6 +529,7 @@ def list_sessions(
                 parent_session_id=first.parent_session_id,
                 subagent_label=first.subagent_label,
                 scheduled_job=first.scheduled_job,
+                channel=first.channel,
             )
         )
     return summaries

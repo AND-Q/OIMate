@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import contextlib
+import os
 import signal
 import sys
 from collections.abc import AsyncIterator, Sequence
@@ -31,6 +32,19 @@ from oimate.eval import (
     resolve_pricing,
     run_eval_suite,
     select_eval_tasks,
+)
+from oimate.im import (
+    EXIT_CONFIG_ERROR,
+    LAUNCHD_SUPERVISED_ENV,
+    DaemonConfigError,
+    FeishuChannel,
+    build_service_plan,
+    default_daemon_env_path,
+    install_service,
+    load_env_file,
+    run_unified_daemon,
+    service_status,
+    uninstall_service,
 )
 from oimate.policy.gatekeeper import Gatekeeper
 from oimate.policy.reviewer import AutoReviewer
@@ -227,6 +241,7 @@ def build_parser() -> argparse.ArgumentParser:
     _add_common_flags(parser, top_level=True)
     parser.add_argument(
         "--no-mcp",
+        dest="top_no_mcp",
         action="store_true",
         default=False,
         help="Skip starting configured MCP servers for this new agent session.",
@@ -377,6 +392,89 @@ def build_parser() -> argparse.ArgumentParser:
     cron_remove_p = cron_sub.add_parser("remove", help="Remove a configured cron job.")
     cron_remove_p.add_argument("job_name", help="Name of the job to remove.")
 
+    serve_p = sub.add_parser(
+        "serve",
+        help="Run the unified background daemon (Feishu IM gateway + cron scheduler).",
+    )
+    _add_common_flags(serve_p)
+    serve_p.add_argument(
+        "--no-cron",
+        action="store_true",
+        default=False,
+        help="Disable the embedded cron scheduler loop.",
+    )
+    serve_p.add_argument(
+        "--no-im",
+        action="store_true",
+        default=False,
+        help="Disable IM channels and only run the cron scheduler.",
+    )
+    serve_p.add_argument(
+        "--no-mcp",
+        action="store_true",
+        default=False,
+        help="Skip starting configured MCP servers for IM sessions.",
+    )
+    serve_p.add_argument(
+        "--env-file",
+        type=Path,
+        default=None,
+        metavar="PATH",
+        help="Optional KEY=VALUE env file (defaults to ~/.oimate/daemon.env if present).",
+    )
+
+    service_p = sub.add_parser(
+        "service",
+        help="Install, uninstall, or inspect OS auto-start service (launchd / systemd).",
+    )
+    service_sub = service_p.add_subparsers(dest="service_action")
+
+    svc_install_p = service_sub.add_parser(
+        "install",
+        help="Register and start OIMate unified daemon as an OS auto-start service.",
+    )
+    svc_install_p.add_argument(
+        "--workspace",
+        type=Path,
+        default=None,
+        metavar="WORKSPACE",
+        help="Optional workspace path passed to `oimate serve`.",
+    )
+    svc_install_p.add_argument(
+        "--env-file",
+        type=Path,
+        default=None,
+        metavar="PATH",
+        help="Optional env file path passed to `oimate serve --env-file`.",
+    )
+    svc_install_p.add_argument(
+        "--no-cron",
+        action="store_true",
+        default=False,
+        help="Pass --no-cron to `oimate serve`.",
+    )
+    svc_install_p.add_argument(
+        "--no-im",
+        action="store_true",
+        default=False,
+        help="Pass --no-im to `oimate serve`.",
+    )
+    svc_install_p.add_argument(
+        "--no-mcp",
+        action="store_true",
+        default=False,
+        help="Pass --no-mcp to `oimate serve`.",
+    )
+    svc_install_p.add_argument(
+        "--dry-run",
+        action="store_true",
+        default=False,
+        help="Print the generated service file without installing it.",
+    )
+
+    service_sub.add_parser("uninstall", help="Stop and remove the installed OS auto-start service.")
+    service_sub.add_parser("status", help="Show whether the OS auto-start service is active.")
+
     return parser
 
 
@@ -389,12 +487,15 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         # 不带子命令时，主命令上的参数就是最终取值
         for name, value in top_values.items():
             setattr(args, name, value)
+        args.no_mcp = args.top_no_mcp
     elif any(value is not None for value in top_values.values()):
         parser.error(
             f"options must come after the subcommand, e.g. 'oimate {args.command} --model ...'"
         )
-    elif args.no_mcp:
-        parser.error("--no-mcp can only be used when starting a new agent session (`oimate`)")
+    elif args.top_no_mcp:
+        parser.error(
+            "--no-mcp must be used with `oimate` or after `oimate serve` / `oimate service install`"
+        )
     if args.command == "sessions" and args.limit < 0:
         parser.error("--limit must be >= 0")
     if args.command == "cron":
@@ -404,6 +505,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
             )
         if args.cron_action == "status" and args.limit < 0:
             parser.error("--limit must be >= 0")
+    if args.command == "service" and not args.service_action:
+        parser.error("service requires an action: install, uninstall, or status")
     if args.command == "eval":
         if args.runs < 1:
             parser.error("--runs must be >= 1")
@@ -582,6 +685,165 @@ async def _run_cron_command(args: argparse.Namespace, console: Console) -> int:
     raise ValueError(f"Unsupported cron action: {action}")
 
 
+async def _run_serve_command(args: argparse.Namespace, console: Console) -> int:
+    """运行统一常驻后台服务：单进程并发承载飞书长连接 IM 网关与 Cron 定时调度"""
+    oimate_home = resolve_oimate_home()
+    if args.env_file is not None:
+        env_path = args.env_file.expanduser().resolve()
+        if not env_path.is_file():
+            raise DaemonConfigError(f"Env file not found: {env_path}")
+        load_env_file(
+            env_path,
+            on_warn=lambda m: console.print(f"[yellow]{escape_markup(m)}[/yellow]"),
+        )
+    else:
+        default_env = default_daemon_env_path(oimate_home)
+        load_env_file(
+            default_env,
+            on_warn=lambda m: console.print(f"[yellow]{escape_markup(m)}[/yellow]"),
+        )
+
+    try:
+        config = load_config(
+            model_override=args.model,
+            base_url_override=args.base_url,
+            api_key_env_override=args.api_key_env,
+        )
+    except (RuntimeError, ValueError) as exc:
+        raise DaemonConfigError(str(exc)) from exc
+
+    enable_im = (not args.no_im) and config.im.feishu.enabled
+    enable_cron = (not args.no_cron) and config.im.enable_cron
+    use_mcp = (not args.no_mcp) and config.im.use_mcp
+    workspace = (
+        args.workspace.expanduser().resolve()
+        if args.workspace is not None
+        else config.im.resolved_workspace()
+    )
+
+    if not args.no_im and not config.im.feishu.enabled:
+        console.print(
+            "[dim]Note: [im.feishu].enabled is false; starting cron scheduler only. "
+            "Set [im.feishu].enabled = true in config.toml to enable Feishu.[/dim]"
+        )
+
+    def _make_provider(job_cfg: Config) -> OpenAICompatAdapter:
+        api_key = job_cfg.resolve_api_key()
+        return OpenAICompatAdapter(
+            api_key=api_key,
+            model=job_cfg.model,
+            base_url=job_cfg.base_url,
+            temperature=job_cfg.temperature,
+        )
+
+    def _make_channel(cfg: Config) -> FeishuChannel:
+        return FeishuChannel(
+            app_id=cfg.im.feishu.resolve_app_id(),
+            app_secret=cfg.im.feishu.resolve_app_secret(),
+            domain=cfg.im.feishu.domain,
+            on_log=lambda msg: console.print(escape_markup(msg)),
+        )
+
+    @contextlib.asynccontextmanager
+    async def _open_cron_mcp_tools(job_cfg: Config, job_ws: Path) -> AsyncIterator[list[Tool]]:
+        manager = McpManager(_build_mcp_specs(job_cfg, job_ws))
+        try:
+            yield await manager.start_all()
+        finally:
+            await manager.close_all()
+
+    @contextlib.asynccontextmanager
+    async def _open_gateway_mcp(
+        gw_cfg: Config,
+        gw_ws: Path,
+    ) -> AsyncIterator[tuple[list[Tool], dict[str, int]]]:
+        manager = McpManager(_build_mcp_specs(gw_cfg, gw_ws))
+        try:
+            tools = await manager.start_all()
+            for warn in manager.warnings:
+                console.print(f"[yellow]MCP warning:[/yellow] {escape_markup(warn)}")
+            yield tools, dict(manager.connected_servers)
+        finally:
+            await manager.close_all()
+
+    stop_event = asyncio.Event()
+    loop = asyncio.get_running_loop()
+    installed_signals: list[signal.Signals] = []
+    for sig in (signal.SIGINT, signal.SIGTERM):
+        try:
+            loop.add_signal_handler(sig, stop_event.set)
+            installed_signals.append(sig)
+        except (NotImplementedError, RuntimeError):
+            pass
+
+    try:
+        await run_unified_daemon(
+            config=config,
+            workspace=workspace,
+            enable_im=enable_im,
+            enable_cron=enable_cron,
+            use_mcp=use_mcp,
+            channel_factory=_make_channel if enable_im else None,
+            provider_factory=_make_provider,
+            registry_factory=build_default_registry,
+            cron_mcp_tools_factory=_open_cron_mcp_tools,
+            gateway_mcp_factory=_open_gateway_mcp,
+            on_log=lambda msg: console.print(escape_markup(msg)),
+            stop_event=stop_event,
+        )
+    finally:
+        for sig in installed_signals:
+            with contextlib.suppress(NotImplementedError, RuntimeError):
+                loop.remove_signal_handler(sig)
+    return 0
+
+
+def _run_service_command(args: argparse.Namespace, console: Console) -> int:
+    """执行 oimate service {install,uninstall,status} 系统开机自启托管子命令"""
+    oimate_home = resolve_oimate_home()
+    logs_dir = oimate_home / "logs"
+    action = args.service_action
+
+    if action == "install":
+        plan = build_service_plan(
+            oimate_home=oimate_home,
+            logs_dir=logs_dir,
+            workspace=args.workspace,
+            env_file=args.env_file,
+            no_cron=args.no_cron,
+            no_im=args.no_im,
+            no_mcp=args.no_mcp,
+        )
+        lines = install_service(plan, logs_dir=logs_dir, dry_run=args.dry_run)
+        for line in lines:
+            console.print(escape_markup(line))
+        env_hint_path = (
+            args.env_file.expanduser().resolve()
+            if args.env_file
+            else default_daemon_env_path(oimate_home)
+        )
+        if not args.dry_run and not env_hint_path.is_file():
+            console.print(
+                f"[yellow]Reminder:[/yellow] create {escape_markup(str(env_hint_path))} "
+                "(chmod 600) with your API key and FEISHU_APP_SECRET if not set globally."
+            )
+        return 0
+
+    plan = build_service_plan(oimate_home=oimate_home, logs_dir=logs_dir)
+    if action == "uninstall":
+        for line in uninstall_service(plan):
+            console.print(escape_markup(line))
+        return 0
+
+    if action == "status":
+        active, detail = service_status(plan)
+        style = "green" if active else "yellow"
+        console.print(f"[{style}]{escape_markup(detail)}[/{style}]")
+        return 0 if active else 1
+
+    raise ValueError(f"Unsupported service action: {action}")
+
+
 async def _run_async(args: argparse.Namespace) -> int:
     """按子命令新建、恢复或列举会话，返回进程退出码"""
     console = Console()
@@ -668,6 +930,12 @@ async def _run_async(args: argparse.Namespace) -> int:
 
     if args.command == "cron":
         return await _run_cron_command(args, console)
+
+    if args.command == "serve":
+        return await _run_serve_command(args, console)
+
+    if args.command == "service":
+        return _run_service_command(args, console)
 
     ui = TerminalUI(console=console)
     config = load_config(
@@ -809,6 +1077,12 @@ def main(argv: list[str] | None = None) -> None:
     args = parse_args(argv)
     try:
         exit_code = asyncio.run(_run_async(args))
+    except DaemonConfigError as exc:
+        Console(stderr=True).print(f"[bold red]Configuration Error:[/bold red] {exc}")
+        # macOS launchd 的 KeepAlive(SuccessfulExit=false) 仅在退出码为 0 时停止重启
+        if os.environ.get(LAUNCHD_SUPERVISED_ENV) == "1":
+            sys.exit(0)
+        sys.exit(EXIT_CONFIG_ERROR)
     except (RuntimeError, FileNotFoundError, ValueError) as exc:
         Console(stderr=True).print(f"[bold red]Error:[/bold red] {exc}")
         sys.exit(1)
