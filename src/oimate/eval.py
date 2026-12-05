@@ -620,65 +620,70 @@ async def _run_single_eval(
                 "policy": PolicyConfig(approval_mode="manual"),
             }
         )
-        store = SessionStore.create(run_cfg.sessions_dir)
-        registry = registry_factory(run_cfg)
-
-        async def _approval_cb(_req: ApprovalRequest) -> ApprovalResponse:
-            return "deny" if task.approval_mode == "deny_writes" else "once"
-
-        loop = AgentLoop(
-            provider=provider_factory(),
-            store=store,
-            registry=registry,
-            gatekeeper=Gatekeeper(run_cfg.policy, approval_callback=_approval_cb),
-            workspace=workspace,
-            config=run_cfg,
-        )
-
-        prompt = task.prompt_builder(eval_ctx)
-        turn_error: str | None = None
+        store: SessionStore | None = None
         try:
-            async for ev in loop.run_turn(prompt):
-                if isinstance(ev, TurnDoneEvent):
-                    steps = ev.steps
-                    usage = ev.usage
-                elif isinstance(ev, TurnErrorEvent):
-                    turn_error = f"{ev.code}: {ev.message}"
-        except Exception as exc:
-            elapsed = time.monotonic() - t0
-            keep_dir = keep_failed
+            store = SessionStore.create(run_cfg.sessions_dir, lock=True, lock_owner="eval")
+            registry = registry_factory(run_cfg)
+
+            async def _approval_cb(_req: ApprovalRequest) -> ApprovalResponse:
+                return "deny" if task.approval_mode == "deny_writes" else "once"
+
+            loop = AgentLoop(
+                provider=provider_factory(),
+                store=store,
+                registry=registry,
+                gatekeeper=Gatekeeper(run_cfg.policy, approval_callback=_approval_cb),
+                workspace=workspace,
+                config=run_cfg,
+            )
+
+            prompt = task.prompt_builder(eval_ctx)
+            turn_error: str | None = None
+            try:
+                async for ev in loop.run_turn(prompt):
+                    if isinstance(ev, TurnDoneEvent):
+                        steps = ev.steps
+                        usage = ev.usage
+                    elif isinstance(ev, TurnErrorEvent):
+                        turn_error = f"{ev.code}: {ev.message}"
+            except Exception as exc:
+                elapsed = time.monotonic() - t0
+                keep_dir = keep_failed
+                return EvalRunResult(
+                    task_name=task.name,
+                    run_index=run_index,
+                    passed=False,
+                    reason=f"runtime error: {exc}",
+                    steps=steps,
+                    duration_s=elapsed,
+                    usage=loop.session_usage(),
+                    artifact_dir=str(tmp_root) if keep_dir else None,
+                )
+
+            usage = loop.session_usage()
+            if steps == 0:
+                steps = sum(1 for ev in store.events if isinstance(ev, AssistantMessageEvent))
+
+            passed, reason = task.verify(eval_ctx, store.events)
+            if not passed and turn_error and reason == "ok":
+                reason = turn_error
+            elif not passed and turn_error:
+                reason = f"{reason} ({turn_error})"
+
+            keep_dir = (not passed) and keep_failed
             return EvalRunResult(
                 task_name=task.name,
                 run_index=run_index,
-                passed=False,
-                reason=f"runtime error: {exc}",
+                passed=passed,
+                reason=reason,
                 steps=steps,
-                duration_s=elapsed,
-                usage=loop.session_usage(),
+                duration_s=time.monotonic() - t0,
+                usage=usage,
                 artifact_dir=str(tmp_root) if keep_dir else None,
             )
-
-        usage = loop.session_usage()
-        if steps == 0:
-            steps = sum(1 for ev in store.events if isinstance(ev, AssistantMessageEvent))
-
-        passed, reason = task.verify(eval_ctx, store.events)
-        if not passed and turn_error and reason == "ok":
-            reason = turn_error
-        elif not passed and turn_error:
-            reason = f"{reason} ({turn_error})"
-
-        keep_dir = (not passed) and keep_failed
-        return EvalRunResult(
-            task_name=task.name,
-            run_index=run_index,
-            passed=passed,
-            reason=reason,
-            steps=steps,
-            duration_s=time.monotonic() - t0,
-            usage=usage,
-            artifact_dir=str(tmp_root) if keep_dir else None,
-        )
+        finally:
+            if store is not None:
+                store.close()
     finally:
         if not keep_dir:
             shutil.rmtree(tmp_root, ignore_errors=True)

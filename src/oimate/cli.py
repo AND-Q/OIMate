@@ -481,84 +481,91 @@ async def _run_async(args: argparse.Namespace) -> int:
                 console.print("[red]No existing sessions found to resume.[/red]")
                 return 1
             session_id = recent[0].session_id
-        store = SessionStore.open(config.sessions_dir, session_id)
-        start_ev = store.events[0]
-        assert isinstance(start_ev, SessionStartEvent)
-        workspace = (
-            args.workspace.expanduser().resolve()
-            if args.workspace is not None
-            else Path(start_ev.workspace)
-        )
-        # 仅按历史会话用到的 MCP Server 按需启动，纯对话或无 MCP 的老会话零启动开销
-        needed_servers = {
-            srv
-            for name in start_ev.tool_names
-            if (srv := parse_mcp_server_name(name)) is not None
-        }
-        mcp_manager = McpManager(
-            _build_mcp_specs(config, workspace, only_servers=needed_servers)
-            if needed_servers
-            else []
-        )
-        try:
-            mcp_tools = await mcp_manager.start_all()
-            builtin_names = set(build_default_registry(config).names())
-            available_names = builtin_names | {tool.name for tool in mcp_tools}
-            missing = [name for name in start_ev.tool_names if name not in available_names]
-            resume_warnings = list(mcp_manager.warnings)
-            target_tool_names = list(start_ev.tool_names)
-
-            if missing:
-                details = _diagnose_missing_tools(missing, config, mcp_manager)
-                confirm_fn = getattr(ui, "confirm_resume_without_missing_tools", None)
-                allow_continue = (
-                    await confirm_fn(details) if callable(confirm_fn) else False
-                )
-                if not allow_continue:
-                    console.print(
-                        "[red]Resume aborted because required tools are unavailable.[/red]"
-                    )
-                    return 1
-                target_tool_names = [
-                    name for name in start_ev.tool_names if name in available_names
-                ]
-                resume_warnings.append(
-                    f"Resuming without {len(missing)} missing tool(s) (prefix cache will reset)."
-                )
-
-            active_mcp_counts: dict[str, int] = {}
-            for srv in mcp_manager.connected_servers:
-                active_mcp_counts[srv] = 0
-            for name in target_tool_names:
-                srv = parse_mcp_server_name(name)
-                if srv is not None:
-                    active_mcp_counts[srv] = active_mcp_counts.get(srv, 0) + 1
-            set_mcp_status = getattr(ui, "set_mcp_status", None)
-            if callable(set_mcp_status):
-                set_mcp_status(active_mcp_counts, resume_warnings)
-
-            # 按会话创建时记录（或确认降级后）的工具集恢复，纯对话会话恢复后仍然不带工具
-            loop = _build_loop(
-                config,
-                store,
-                workspace,
-                ui,
-                target_tool_names,
-                extra_tools=mcp_tools,
+        # 先拿同会话独占写锁再读库与启动 MCP，避免会话已被占用时白启动子进程
+        with SessionStore.open(
+            config.sessions_dir,
+            session_id,
+            lock=True,
+            lock_owner="cli",
+        ) as store:
+            start_ev = store.events[0]
+            assert isinstance(start_ev, SessionStartEvent)
+            workspace = (
+                args.workspace.expanduser().resolve()
+                if args.workspace is not None
+                else Path(start_ev.workspace)
             )
-            await ui.run(loop, resumed=True)
-            return 0
-        finally:
-            await mcp_manager.close_all()
+            # 仅按历史会话用到的 MCP Server 按需启动，纯对话或无 MCP 的老会话零启动开销
+            needed_servers = {
+                srv
+                for name in start_ev.tool_names
+                if (srv := parse_mcp_server_name(name)) is not None
+            }
+            mcp_manager = McpManager(
+                _build_mcp_specs(config, workspace, only_servers=needed_servers)
+                if needed_servers
+                else []
+            )
+            try:
+                mcp_tools = await mcp_manager.start_all()
+                builtin_names = set(build_default_registry(config).names())
+                available_names = builtin_names | {tool.name for tool in mcp_tools}
+                missing = [name for name in start_ev.tool_names if name not in available_names]
+                resume_warnings = list(mcp_manager.warnings)
+                target_tool_names = list(start_ev.tool_names)
+
+                if missing:
+                    details = _diagnose_missing_tools(missing, config, mcp_manager)
+                    confirm_fn = getattr(ui, "confirm_resume_without_missing_tools", None)
+                    allow_continue = (
+                        await confirm_fn(details) if callable(confirm_fn) else False
+                    )
+                    if not allow_continue:
+                        console.print(
+                            "[red]Resume aborted because required tools are unavailable.[/red]"
+                        )
+                        return 1
+                    target_tool_names = [
+                        name for name in start_ev.tool_names if name in available_names
+                    ]
+                    resume_warnings.append(
+                        f"Resuming without {len(missing)} missing tool(s) "
+                        "(prefix cache will reset)."
+                    )
+
+                active_mcp_counts: dict[str, int] = {}
+                for srv in mcp_manager.connected_servers:
+                    active_mcp_counts[srv] = 0
+                for name in target_tool_names:
+                    srv = parse_mcp_server_name(name)
+                    if srv is not None:
+                        active_mcp_counts[srv] = active_mcp_counts.get(srv, 0) + 1
+                set_mcp_status = getattr(ui, "set_mcp_status", None)
+                if callable(set_mcp_status):
+                    set_mcp_status(active_mcp_counts, resume_warnings)
+
+                # 按会话创建时记录（或确认降级后）的工具集恢复，纯对话会话恢复后仍然不带工具
+                loop = _build_loop(
+                    config,
+                    store,
+                    workspace,
+                    ui,
+                    target_tool_names,
+                    extra_tools=mcp_tools,
+                )
+                await ui.run(loop, resumed=True)
+                return 0
+            finally:
+                await mcp_manager.close_all()
 
     workspace = (
         args.workspace.expanduser().resolve() if args.workspace is not None else Path.cwd()
     )
     # oimate chat 只对话、不带工具；不带子命令的 oimate 带全套内置工具与启用的 MCP 工具
     if args.command == "chat":
-        store = SessionStore.create(config.sessions_dir)
-        loop = _build_loop(config, store, workspace, ui, [])
-        await ui.run(loop, resumed=False)
+        with SessionStore.create(config.sessions_dir, lock=True, lock_owner="cli") as store:
+            loop = _build_loop(config, store, workspace, ui, [])
+            await ui.run(loop, resumed=False)
         return 0
 
     mcp_manager = McpManager(
@@ -573,16 +580,16 @@ async def _run_async(args: argparse.Namespace) -> int:
         set_mcp_status = getattr(ui, "set_mcp_status", None)
         if callable(set_mcp_status):
             set_mcp_status(mcp_manager.connected_servers, mcp_manager.warnings)
-        store = SessionStore.create(config.sessions_dir)
-        loop = _build_loop(
-            config,
-            store,
-            workspace,
-            ui,
-            tool_names,
-            extra_tools=extra_unique,
-        )
-        await ui.run(loop, resumed=False)
+        with SessionStore.create(config.sessions_dir, lock=True, lock_owner="cli") as store:
+            loop = _build_loop(
+                config,
+                store,
+                workspace,
+                ui,
+                tool_names,
+                extra_tools=extra_unique,
+            )
+            await ui.run(loop, resumed=False)
         return 0
     finally:
         await mcp_manager.close_all()

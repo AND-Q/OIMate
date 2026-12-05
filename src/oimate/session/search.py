@@ -14,11 +14,26 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Literal
 
-from oimate.session.store import _DB_FILENAME
+from oimate.session.lock import (
+    FileLock,
+    SessionStorageBusyError,
+    SessionStorageError,
+    lock_path_for_internal,
+)
+from oimate.session.store import (
+    _DB_BUSY_TIMEOUT_MS,
+    _DB_FILENAME,
+    _JOURNAL_SIZE_LIMIT_BYTES,
+    _run_with_busy_retry,
+    _run_write_tx,
+)
 from oimate.tools.base import RiskLevel, ToolContext, ToolResult
 
 # 派生索引文件名，与 sessions.db 同处 sessions 目录，随时可删除或重建
 SEARCH_INDEX_FILENAME = "search_index.db"
+
+# 派生索引同步与重建使用的跨进程文件锁等待上限（秒）
+_INDEX_LOCK_TIMEOUT_S = 10.0
 
 # SQLite application_id（ASCII "OIMS"），避免误操作或覆盖非 OIMate 搜索索引库
 _INDEX_APPLICATION_ID = 0x4F494D53
@@ -209,8 +224,26 @@ def _format_short_time(iso_ts: str) -> str:
 def _connect_source_readonly(source_db: Path) -> sqlite3.Connection:
     """以纯只读模式打开 sessions.db，绝不创建文件也不争抢主库写锁"""
     uri = f"{source_db.resolve().as_uri()}?mode=ro"
-    conn = sqlite3.connect(uri, uri=True)
-    conn.execute("PRAGMA busy_timeout = 5000")
+    conn = sqlite3.connect(
+        uri,
+        uri=True,
+        timeout=_DB_BUSY_TIMEOUT_MS / 1000.0,
+        isolation_level=None,
+    )
+    conn.execute(f"PRAGMA busy_timeout = {_DB_BUSY_TIMEOUT_MS}")
+    return conn
+
+
+def _connect_index_readonly(index_db: Path) -> sqlite3.Connection:
+    """以纯只读模式打开派生索引库，供并发查询无锁读取 WAL 快照"""
+    uri = f"{index_db.resolve().as_uri()}?mode=ro"
+    conn = sqlite3.connect(
+        uri,
+        uri=True,
+        timeout=_DB_BUSY_TIMEOUT_MS / 1000.0,
+        isolation_level=None,
+    )
+    conn.execute(f"PRAGMA busy_timeout = {_DB_BUSY_TIMEOUT_MS}")
     return conn
 
 
@@ -319,26 +352,45 @@ class SessionSearchIndex:
         self.source_db = sessions_dir / _DB_FILENAME
         self.index_db = sessions_dir / SEARCH_INDEX_FILENAME
 
+    def _index_lock(self) -> FileLock:
+        """构造保护 search_index.db 同步与重建的跨进程文件锁"""
+        return FileLock(
+            lock_path_for_internal(self.sessions_dir, "search_index"),
+            owner="search_index",
+        )
+
     def _create_fresh_index(self) -> sqlite3.Connection:
-        """创建全新派生索引库并写入 application_id 与 schema 版本"""
+        """在持有索引锁的前提下创建全新派生索引库，并写入 application_id 与 schema 版本"""
         self.sessions_dir.mkdir(parents=True, exist_ok=True)
         _remove_sqlite_files(self.index_db)
-        conn = sqlite3.connect(self.index_db)
+        conn = sqlite3.connect(
+            self.index_db,
+            timeout=_DB_BUSY_TIMEOUT_MS / 1000.0,
+            isolation_level=None,
+        )
         try:
-            conn.execute("PRAGMA busy_timeout = 5000")
-            conn.execute("PRAGMA journal_mode = WAL")
-            conn.executescript(_INDEX_SCHEMA_SQL)
-            conn.execute(f"PRAGMA application_id = {_INDEX_APPLICATION_ID}")
-            conn.execute(f"PRAGMA user_version = {_INDEX_SCHEMA_VERSION}")
-            conn.executemany(
-                "INSERT INTO index_meta (key, value) VALUES (?, ?)",
-                [
-                    ("last_indexed_event_id", "0"),
-                    ("source_first_id", ""),
-                    ("source_first_created_at", ""),
-                ],
+            conn.execute(f"PRAGMA busy_timeout = {_DB_BUSY_TIMEOUT_MS}")
+            conn.execute("PRAGMA synchronous = FULL")
+            conn.execute(f"PRAGMA journal_size_limit = {_JOURNAL_SIZE_LIMIT_BYTES}")
+            _run_with_busy_retry(
+                lambda: conn.execute("PRAGMA journal_mode = WAL").fetchone(),
+                db_path=self.index_db,
             )
-            conn.commit()
+            conn.executescript(_INDEX_SCHEMA_SQL)
+
+            def _init_meta(c: sqlite3.Connection) -> None:
+                c.execute(f"PRAGMA application_id = {_INDEX_APPLICATION_ID}")
+                c.execute(f"PRAGMA user_version = {_INDEX_SCHEMA_VERSION}")
+                c.executemany(
+                    "INSERT INTO index_meta (key, value) VALUES (?, ?)",
+                    [
+                        ("last_indexed_event_id", "0"),
+                        ("source_first_id", ""),
+                        ("source_first_created_at", ""),
+                    ],
+                )
+
+            _run_write_tx(conn, self.index_db, _init_meta)
         except Exception:
             conn.close()
             _remove_sqlite_files(self.index_db)
@@ -346,51 +398,89 @@ class SessionSearchIndex:
         return conn
 
     def _open_existing_index(self) -> sqlite3.Connection | None:
-        """尝试打开已有派生索引库；缺失、版本不符或损坏返回 None，非本应用文件则抛错"""
+        """尝试打开已有派生索引库；缺失/损坏/版本不符返回 None，锁忙抛出异常绝不误判为损坏"""
         if not self.index_db.is_file():
             return None
         try:
-            conn = sqlite3.connect(self.index_db)
+            conn = sqlite3.connect(
+                self.index_db,
+                timeout=_DB_BUSY_TIMEOUT_MS / 1000.0,
+                isolation_level=None,
+            )
         except sqlite3.DatabaseError:
             return None
         try:
-            conn.execute("PRAGMA busy_timeout = 5000")
-            app_id = conn.execute("PRAGMA application_id").fetchone()[0]
+            conn.execute(f"PRAGMA busy_timeout = {_DB_BUSY_TIMEOUT_MS}")
+            conn.execute("PRAGMA synchronous = FULL")
+            conn.execute(f"PRAGMA journal_size_limit = {_JOURNAL_SIZE_LIMIT_BYTES}")
+            app_id = int(
+                _run_with_busy_retry(
+                    lambda: conn.execute("PRAGMA application_id").fetchone()[0],
+                    db_path=self.index_db,
+                )
+            )
             if app_id not in (0, _INDEX_APPLICATION_ID):
                 conn.close()
                 raise ValueError(
                     f"Refusing to overwrite {self.index_db}: unexpected SQLite "
                     f"application_id 0x{app_id:08X}."
                 )
-            version = conn.execute("PRAGMA user_version").fetchone()[0]
+            version = int(
+                _run_with_busy_retry(
+                    lambda: conn.execute("PRAGMA user_version").fetchone()[0],
+                    db_path=self.index_db,
+                )
+            )
             if app_id != _INDEX_APPLICATION_ID or version != _INDEX_SCHEMA_VERSION:
                 conn.close()
                 return None
-            # 校验核心表可正常读取，发现损坏则走自动重建
-            conn.execute("SELECT key, value FROM index_meta LIMIT 1").fetchall()
-            conn.execute("SELECT session_id FROM session_meta LIMIT 1").fetchall()
-            conn.execute("SELECT rowid FROM messages_fts LIMIT 1").fetchall()
+            # 校验核心表可正常读取，仅在非锁忙的数据库损坏时走自动重建
+            _run_with_busy_retry(
+                lambda: (
+                    conn.execute("SELECT key, value FROM index_meta LIMIT 1").fetchall(),
+                    conn.execute("SELECT session_id FROM session_meta LIMIT 1").fetchall(),
+                    conn.execute("SELECT rowid FROM messages_fts LIMIT 1").fetchall(),
+                ),
+                db_path=self.index_db,
+            )
             return conn
+        except SessionStorageBusyError:
+            conn.close()
+            raise
         except sqlite3.DatabaseError:
             conn.close()
             return None
+        except BaseException:
+            conn.close()
+            raise
 
     def _read_meta(self, conn: sqlite3.Connection) -> dict[str, str]:
-        return dict(conn.execute("SELECT key, value FROM index_meta").fetchall())
+        return dict(
+            _run_with_busy_retry(
+                lambda: conn.execute("SELECT key, value FROM index_meta").fetchall(),
+                db_path=self.index_db,
+            )
+        )
 
     def _read_source_bounds(self) -> tuple[int, str, int] | None:
         """只读获取 sessions.db 的首条事件 (min_id, created_at) 与最大事件 max_id"""
         if not self.source_db.is_file():
             return None
         with closing(_connect_source_readonly(self.source_db)) as src:
-            row = src.execute("SELECT MIN(id), MAX(id) FROM events").fetchone()
+            row = _run_with_busy_retry(
+                lambda: src.execute("SELECT MIN(id), MAX(id) FROM events").fetchone(),
+                db_path=self.source_db,
+            )
             if row is None or row[0] is None or row[1] is None:
                 return None
             min_id, max_id = int(row[0]), int(row[1])
-            first_row = src.execute(
-                "SELECT created_at FROM events WHERE id = ?",
-                (min_id,),
-            ).fetchone()
+            first_row = _run_with_busy_retry(
+                lambda: src.execute(
+                    "SELECT created_at FROM events WHERE id = ?",
+                    (min_id,),
+                ).fetchone(),
+                db_path=self.source_db,
+            )
             first_created = str(first_row[0]) if first_row else ""
             return min_id, first_created, max_id
 
@@ -402,9 +492,15 @@ class SessionSearchIndex:
         source_first_id: str,
         source_first_created_at: str,
         last_event_id: int,
+        clear_existing: bool = False,
     ) -> None:
-        """在一个事务内将一批源事件增量写入 session_meta 与 messages_fts"""
-        with index_conn:
+        """在单个显式 BEGIN IMMEDIATE 事务内增量写入或清空重填 session_meta 与 messages_fts"""
+
+        def _write(conn: sqlite3.Connection) -> None:
+            if clear_existing:
+                conn.execute("DELETE FROM messages_fts")
+                conn.execute("DELETE FROM session_meta")
+
             for event_id, session_id, seq, ev_type, created_at, payload in rows:
                 try:
                     data = json.loads(payload)
@@ -418,7 +514,7 @@ class SessionSearchIndex:
                     workspace = str(data.get("workspace") or "")
                     model = str(data.get("model") or "")
                     start_at = str(data.get("created_at") or created_at)
-                    index_conn.execute(
+                    conn.execute(
                         """
                         INSERT INTO session_meta (
                             session_id, session_kind, workspace, model,
@@ -457,7 +553,7 @@ class SessionSearchIndex:
                 indexed_text = prepare_fts_text(raw_content)
 
                 # 确保即使异常会话缺少 session_start 也有对应元信息行
-                index_conn.execute(
+                conn.execute(
                     """
                     INSERT OR IGNORE INTO session_meta (
                         session_id, session_kind, workspace, model,
@@ -473,7 +569,7 @@ class SessionSearchIndex:
                     if role == "user"
                     else ""
                 )
-                index_conn.execute(
+                conn.execute(
                     """
                     UPDATE session_meta
                     SET
@@ -502,7 +598,7 @@ class SessionSearchIndex:
                         session_id,
                     ),
                 )
-                index_conn.execute(
+                conn.execute(
                     """
                     INSERT OR REPLACE INTO messages_fts (
                         rowid, indexed_text, session_id, seq, role, created_at, raw_content
@@ -512,7 +608,7 @@ class SessionSearchIndex:
                     (event_id, indexed_text, session_id, seq, role, msg_at, raw_content),
                 )
 
-            index_conn.executemany(
+            conn.executemany(
                 "INSERT OR REPLACE INTO index_meta (key, value) VALUES (?, ?)",
                 [
                     ("last_indexed_event_id", str(last_event_id)),
@@ -520,6 +616,8 @@ class SessionSearchIndex:
                     ("source_first_created_at", source_first_created_at),
                 ],
             )
+
+        _run_write_tx(index_conn, self.index_db, _write)
 
     def _collect_stats(
         self,
@@ -529,10 +627,16 @@ class SessionSearchIndex:
         start_monotonic: float,
     ) -> IndexStats:
         sessions_count = int(
-            index_conn.execute("SELECT COUNT(*) FROM session_meta").fetchone()[0]
+            _run_with_busy_retry(
+                lambda: index_conn.execute("SELECT COUNT(*) FROM session_meta").fetchone()[0],
+                db_path=self.index_db,
+            )
         )
         messages_count = int(
-            index_conn.execute("SELECT COUNT(*) FROM messages_fts").fetchone()[0]
+            _run_with_busy_retry(
+                lambda: index_conn.execute("SELECT COUNT(*) FROM messages_fts").fetchone()[0],
+                db_path=self.index_db,
+            )
         )
         duration_ms = max(0, int((time.monotonic() - start_monotonic) * 1000))
         return IndexStats(
@@ -542,91 +646,142 @@ class SessionSearchIndex:
             duration_ms=duration_ms,
         )
 
-    def rebuild(self) -> IndexStats:
-        """强制删除旧索引并从 sessions.db 全量重扫重建"""
-        started = time.monotonic()
-        # 若文件存在但不是 OIMate 搜索索引库，先拦住避免误删用户文件
-        if self.index_db.is_file():
-            existing = self._open_existing_index()
-            if existing is not None:
-                existing.close()
-
+    def _rebuild_locked(self, started: float) -> IndexStats:
+        """在持有 _search_index.lock 的前提下全量重建索引；有效库单事务原地覆写，不删文件"""
+        existing = self._open_existing_index()
         bounds = self._read_source_bounds()
-        with closing(self._create_fresh_index()) as idx_conn:
-            if bounds is None:
-                return self._collect_stats(idx_conn, rebuilt=True, start_monotonic=started)
+        rows: list[tuple[int, str, int, str, str, str]] = []
+        source_first_id = ""
+        source_first_created = ""
+        last_event_id = 0
+        if bounds is not None:
             min_id, first_created, max_id = bounds
+            source_first_id = str(min_id)
+            source_first_created = first_created
+            last_event_id = max_id
             with closing(_connect_source_readonly(self.source_db)) as src:
-                rows = src.execute(
-                    """
-                    SELECT id, session_id, sequence, type, created_at, payload
-                    FROM events
-                    WHERE type IN ('session_start', 'user_message', 'assistant_message')
-                    ORDER BY id ASC
-                    """
-                ).fetchall()
-            self._apply_events(
-                idx_conn,
-                rows,
-                source_first_id=str(min_id),
-                source_first_created_at=first_created,
-                last_event_id=max_id,
-            )
+                rows = _run_with_busy_retry(
+                    lambda: src.execute(
+                        """
+                        SELECT id, session_id, sequence, type, created_at, payload
+                        FROM events
+                        WHERE type IN ('session_start', 'user_message', 'assistant_message')
+                        ORDER BY id ASC
+                        """
+                    ).fetchall(),
+                    db_path=self.source_db,
+                )
+
+        if existing is not None:
+            with closing(existing) as idx_conn:
+                self._apply_events(
+                    idx_conn,
+                    rows,
+                    source_first_id=source_first_id,
+                    source_first_created_at=source_first_created,
+                    last_event_id=last_event_id,
+                    clear_existing=True,
+                )
+                return self._collect_stats(idx_conn, rebuilt=True, start_monotonic=started)
+
+        with closing(self._create_fresh_index()) as idx_conn:
+            if bounds is not None:
+                self._apply_events(
+                    idx_conn,
+                    rows,
+                    source_first_id=source_first_id,
+                    source_first_created_at=source_first_created,
+                    last_event_id=last_event_id,
+                    clear_existing=False,
+                )
             return self._collect_stats(idx_conn, rebuilt=True, start_monotonic=started)
 
-    def sync(self) -> IndexStats:
-        """懒增量同步索引；缺失、损坏、版本不符或源库被重置时自动全量重建"""
+    def rebuild(self) -> IndexStats:
+        """持跨进程索引锁全量重扫 sessions.db 重建搜索索引"""
         started = time.monotonic()
-        bounds = self._read_source_bounds()
-        conn = self._open_existing_index()
-        if conn is None:
-            return self.rebuild()
+        lock = self._index_lock()
+        lock.acquire(timeout=_INDEX_LOCK_TIMEOUT_S)
+        try:
+            return self._rebuild_locked(started)
+        finally:
+            lock.release()
 
-        with closing(conn) as idx_conn:
-            meta = self._read_meta(idx_conn)
-            try:
-                last_id = int(meta.get("last_indexed_event_id", "0"))
-            except ValueError:
-                return self.rebuild()
+    def sync(self) -> IndexStats:
+        """持跨进程索引锁懒增量同步；缺失、损坏、版本不符或源库重置时自动全量重建"""
+        started = time.monotonic()
+        lock = self._index_lock()
+        lock.acquire(timeout=_INDEX_LOCK_TIMEOUT_S)
+        try:
+            bounds = self._read_source_bounds()
+            conn = self._open_existing_index()
+            if conn is None:
+                return self._rebuild_locked(started)
 
-            if bounds is None:
-                if last_id > 0:
-                    return self.rebuild()
-                return self._collect_stats(idx_conn, rebuilt=False, start_monotonic=started)
+            needs_rebuild = False
+            with closing(conn) as idx_conn:
+                meta = self._read_meta(idx_conn)
+                try:
+                    last_id = int(meta.get("last_indexed_event_id", "0"))
+                except ValueError:
+                    needs_rebuild = True
+                else:
+                    if bounds is None:
+                        if last_id > 0:
+                            needs_rebuild = True
+                        else:
+                            return self._collect_stats(
+                                idx_conn, rebuilt=False, start_monotonic=started
+                            )
+                    else:
+                        min_id, first_created, max_id = bounds
+                        prev_first_id = meta.get("source_first_id", "")
+                        prev_first_created = meta.get("source_first_created_at", "")
+                        source_changed = (
+                            (prev_first_id and prev_first_id != str(min_id))
+                            or (prev_first_created and prev_first_created != first_created)
+                            or max_id < last_id
+                        )
+                        if source_changed:
+                            needs_rebuild = True
+                        elif max_id == last_id:
+                            return self._collect_stats(
+                                idx_conn, rebuilt=False, start_monotonic=started
+                            )
+                        else:
+                            with closing(_connect_source_readonly(self.source_db)) as src:
+                                rows = _run_with_busy_retry(
+                                    lambda: src.execute(
+                                        """
+                                        SELECT id, session_id, sequence, type, created_at, payload
+                                        FROM events
+                                        WHERE id > ?
+                                          AND type IN (
+                                              'session_start',
+                                              'user_message',
+                                              'assistant_message'
+                                          )
+                                        ORDER BY id ASC
+                                        """,
+                                        (last_id,),
+                                    ).fetchall(),
+                                    db_path=self.source_db,
+                                )
+                            self._apply_events(
+                                idx_conn,
+                                rows,
+                                source_first_id=str(min_id),
+                                source_first_created_at=first_created,
+                                last_event_id=max_id,
+                            )
+                            return self._collect_stats(
+                                idx_conn, rebuilt=False, start_monotonic=started
+                            )
 
-            min_id, first_created, max_id = bounds
-            prev_first_id = meta.get("source_first_id", "")
-            prev_first_created = meta.get("source_first_created_at", "")
-            source_changed = (
-                (prev_first_id and prev_first_id != str(min_id))
-                or (prev_first_created and prev_first_created != first_created)
-                or max_id < last_id
-            )
-            if source_changed:
-                return self.rebuild()
-
-            if max_id == last_id:
-                return self._collect_stats(idx_conn, rebuilt=False, start_monotonic=started)
-
-            with closing(_connect_source_readonly(self.source_db)) as src:
-                rows = src.execute(
-                    """
-                    SELECT id, session_id, sequence, type, created_at, payload
-                    FROM events
-                    WHERE id > ?
-                      AND type IN ('session_start', 'user_message', 'assistant_message')
-                    ORDER BY id ASC
-                    """,
-                    (last_id,),
-                ).fetchall()
-            self._apply_events(
-                idx_conn,
-                rows,
-                source_first_id=str(min_id),
-                source_first_created_at=first_created,
-                last_event_id=max_id,
-            )
-            return self._collect_stats(idx_conn, rebuilt=False, start_monotonic=started)
+            if needs_rebuild:
+                return self._rebuild_locked(started)
+            return IndexStats(sessions_indexed=0, messages_indexed=0, rebuilt=False, duration_ms=0)
+        finally:
+            lock.release()
 
     def search(
         self,
@@ -652,32 +807,38 @@ class SessionSearchIndex:
         if not self.index_db.is_file():
             return SearchResponse(hits=(), relaxed_or=False)
 
-        with closing(self._open_existing_index() or self._create_fresh_index()) as idx_conn:
-            hits = self._run_fts_search(
-                idx_conn,
-                fts_expr=fts_and,
-                highlight_terms=highlight_terms,
-                limit=clamped_limit,
-                exclude_session_id=exclude_session_id,
-                include_subagents=include_subagents,
-                workspace=workspace,
-                since_bound=since_bound,
-                until_bound=until_bound,
+        with closing(_connect_index_readonly(self.index_db)) as idx_conn:
+            hits = _run_with_busy_retry(
+                lambda: self._run_fts_search(
+                    idx_conn,
+                    fts_expr=fts_and,
+                    highlight_terms=highlight_terms,
+                    limit=clamped_limit,
+                    exclude_session_id=exclude_session_id,
+                    include_subagents=include_subagents,
+                    workspace=workspace,
+                    since_bound=since_bound,
+                    until_bound=until_bound,
+                ),
+                db_path=self.index_db,
             )
             if hits or len(phrases) <= 1:
                 return SearchResponse(hits=tuple(hits), relaxed_or=False)
 
             fts_or, _, _ = build_fts_query(query, mode="or")
-            relaxed_hits = self._run_fts_search(
-                idx_conn,
-                fts_expr=fts_or,
-                highlight_terms=highlight_terms,
-                limit=clamped_limit,
-                exclude_session_id=exclude_session_id,
-                include_subagents=include_subagents,
-                workspace=workspace,
-                since_bound=since_bound,
-                until_bound=until_bound,
+            relaxed_hits = _run_with_busy_retry(
+                lambda: self._run_fts_search(
+                    idx_conn,
+                    fts_expr=fts_or,
+                    highlight_terms=highlight_terms,
+                    limit=clamped_limit,
+                    exclude_session_id=exclude_session_id,
+                    include_subagents=include_subagents,
+                    workspace=workspace,
+                    since_bound=since_bound,
+                    until_bound=until_bound,
+                ),
+                db_path=self.index_db,
             )
             return SearchResponse(hits=tuple(relaxed_hits), relaxed_or=bool(relaxed_hits))
 
@@ -861,8 +1022,11 @@ class SessionSearchIndex:
         """
         params.append(clamped_limit)
 
-        with closing(self._open_existing_index() or self._create_fresh_index()) as idx_conn:
-            rows = idx_conn.execute(sql, params).fetchall()
+        with closing(_connect_index_readonly(self.index_db)) as idx_conn:
+            rows = _run_with_busy_retry(
+                lambda: idx_conn.execute(sql, params).fetchall(),
+                db_path=self.index_db,
+            )
 
         return [
             IndexedSessionItem(
@@ -896,16 +1060,19 @@ class SessionSearchIndex:
         clamped_limit = max(1, min(limit, MAX_READ_LIMIT))
 
         with closing(_connect_source_readonly(self.source_db)) as src:
-            rows = src.execute(
-                """
-                SELECT sequence, type, created_at, payload
-                FROM events
-                WHERE session_id = ?
-                  AND type IN ('session_start', 'user_message', 'assistant_message')
-                ORDER BY sequence ASC
-                """,
-                (sid,),
-            ).fetchall()
+            rows = _run_with_busy_retry(
+                lambda: src.execute(
+                    """
+                    SELECT sequence, type, created_at, payload
+                    FROM events
+                    WHERE session_id = ?
+                      AND type IN ('session_start', 'user_message', 'assistant_message')
+                    ORDER BY sequence ASC
+                    """,
+                    (sid,),
+                ).fetchall(),
+                db_path=self.source_db,
+            )
 
         if not rows:
             raise FileNotFoundError(f"Session '{sid}' not found.")
@@ -1289,7 +1456,7 @@ class SessionSearchTool:
                     since=since,
                     until=until,
                 )
-            except (ValueError, sqlite3.DatabaseError) as exc:
+            except (ValueError, SessionStorageError, sqlite3.DatabaseError) as exc:
                 return ToolResult(content=f"Error: {exc}", is_error=True, status="error")
             return ToolResult(content=format_search_response(response, query.strip()))
 
@@ -1313,7 +1480,7 @@ class SessionSearchTool:
                     since=since,
                     until=until,
                 )
-            except (ValueError, sqlite3.DatabaseError) as exc:
+            except (ValueError, SessionStorageError, sqlite3.DatabaseError) as exc:
                 return ToolResult(content=f"Error: {exc}", is_error=True, status="error")
             return ToolResult(content=format_session_list(items))
 
@@ -1347,7 +1514,7 @@ class SessionSearchTool:
                 around_seq=around_seq,
                 limit=raw_limit if raw_limit is not None else DEFAULT_READ_LIMIT,
             )
-        except (FileNotFoundError, ValueError, sqlite3.DatabaseError) as exc:
+        except (FileNotFoundError, ValueError, SessionStorageError, sqlite3.DatabaseError) as exc:
             return ToolResult(content=f"Error: {exc}", is_error=True, status="error")
         return ToolResult(content=format_read_page(page))
 

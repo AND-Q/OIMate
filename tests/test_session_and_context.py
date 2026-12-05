@@ -29,6 +29,7 @@ from oimate.session.events import (
     ToolResultEvent,
     UserMessageEvent,
 )
+from oimate.session.lock import SessionConflictError
 from oimate.session.store import SPILL_WRAP_WIDTH, SessionStore, list_sessions
 from oimate.tools.base import ToolRegistry
 from oimate.tools.filesystem import ReadFileTool
@@ -147,7 +148,7 @@ def test_session_db_rejects_duplicate_sequence_from_second_writer(tmp_path: Path
     writer_1 = SessionStore.create(tmp_path, session_id="s1")
     writer_2 = SessionStore.create(tmp_path, session_id="s1")
     writer_1.append(_start_event("s1"))
-    with pytest.raises(sqlite3.IntegrityError):
+    with pytest.raises(SessionConflictError, match="Sequence conflict"):
         writer_2.append(_start_event("s1"))
     assert len(SessionStore.open(tmp_path, "s1").events) == 1
 

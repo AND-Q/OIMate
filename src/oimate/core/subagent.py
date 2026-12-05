@@ -291,7 +291,11 @@ class SubagentTool:
         )
         # 子代理严禁弹窗交互或调审查模型：仅保留只读/联网自动放行，其余一律 fail-closed 拒绝
         sub_gatekeeper = Gatekeeper(sub_policy, approval_callback=None, reviewer=None)
-        sub_store = SessionStore.create(self._config.sessions_dir)
+        sub_store = SessionStore.create(
+            self._config.sessions_dir,
+            lock=True,
+            lock_owner="subagent",
+        )
         sub_loop = AgentLoop(
             provider=self._provider,
             store=sub_store,
@@ -337,6 +341,7 @@ class SubagentTool:
             cancelled = True
             raise
         finally:
+            sub_store.close()
             if not cancelled and ctx.call_id:
                 self._active_runs.pop(ctx.call_id, None)
 

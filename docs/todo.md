@@ -323,7 +323,7 @@
   - 默认排除子代理会话，定时任务的会话降低排序权重；
   - 单条结果有长度上限，索引随时可以重建。
 - **实现说明**：
-  - `session/events.py`、`tools/base.py`、`core/loop.py`：`SessionStartEvent` 新增带默认值的 `session_kind: Literal["interactive", "subagent", "scheduled"] = "interactive"`（为 `#24`、`#27` 预留且兼容现有会话）；`ToolContext` 新增可选 `session_id`，由 `AgentLoop` 执行工具时注入以便默认排除当前会话。
+  - `session/events.py`、`tools/base.py`、`core/loop.py`：`SessionStartEvent` 新增带默认值的 `session_kind: Literal["interactive", "subagent", "scheduled"] = "interactive"`（为 `#24`、`#26` 预留且兼容现有会话）；`ToolContext` 新增可选 `session_id`，由 `AgentLoop` 执行工具时注入以便默认排除当前会话。
   - `session/search.py`（L2，零额外依赖、严守 L1/L2 边界）：
     - `SessionSearchIndex` 管理独立派生库 `~/.oimate/sessions/search_index.db`（写 `PRAGMA application_id` 校验，只读打开 `sessions.db` 不抢主库写锁），仅索引 `user_message`（不含 `<runtime_context>`）与 `assistant_message` 正文（排除 `reasoning` 与巨型 `tool_result`）；采用 **CJK 按字加空格预处理 + 单表 FTS5 `unicode61` 短语匹配**，兼顾 1~2 字/多字中英文全走倒排索引与原文精准切片（单条片段 ≤ 240 字符）；每次检索/列表前按 `events.id` 懒增量同步，索引缺失、损坏、版本不符或源库被重置时自动全量重建。
     - `SessionSearchTool` 实现 L1 `Tool` 协议（`name="session_search"`, `risk_level="read"` 自动放行），单工具支持 3 种动作：`action="search"`（多词 `AND` 检索，0 命中且多词时自动放宽为 `OR` 重试；默认排除当前会话与 `subagent`，`scheduled` 按 `0.3` 权重降权；支持 `since`/`until`/`workspace`/`include_subagents` 过滤）、`action="list"`（按最近活跃倒序浏览会话及 ≤ 160 字符首条预览）、`action="read"`（直读 `sessions.db`，支持 `around_seq` 锚点前后窗口与 `start_seq` 顺序分页，工具调用仅附 `[tools: ...]` 摘要，单条消息截断至 ≤ 1,200 字符并附翻页游标）。
@@ -346,33 +346,31 @@
 
   ![上下文隔离子代理 subagent 流程](images/subagent-flow.png)
 
-## [ ] 25. 图片与常见文档读取（Vision / PDF / Office）
-
-- **需求描述**：
-  - 支持直接读取本地截图、PDF 和常见办公文档。
-- **需要做到**：
-  - 对话中可以引用本地图片交给模型查看，单张图片有大小上限；
-  - 能提取 PDF、Word、Excel 的文本内容；
-  - 同样受超长输出落盘约束。
-
-## [ ] 26. 会话存储多进程并发
+## [x] 25. 会话存储多进程并发
 
 - **需求描述**：
   - 为 Web UI、定时任务和 IM 等多个入口共享会话提供可靠的并发写入。
 - **需要做到**：
   - 多个进程同时读写会话存储时，事件不丢失、不乱序、序号不冲突；
   - 同一会话被多个入口同时写入时有明确的处理方式（如加锁或独占）。
+- **实现说明**：
+  - `session/lock.py`（L2，零额外依赖）：基于 POSIX `fcntl.flock(LOCK_EX | LOCK_NB)` + `O_CLOEXEC`（防止 `shell`/MCP 子进程继承锁）实现跨进程独占 `FileLock`，锁文件统一置于 `~/.oimate/sessions/.locks/`（会话锁命名防越界与防撞名）；加锁后核验 `fstat == stat` 的 `(st_dev, st_ino)`（最多 3 次）并在锁文件写入 `{pid, owner, acquired_at}` 元数据；释放时不删除锁文件以规避 inode 切换竞态，进程崩溃或 `SIGKILL` 由内核瞬时自动释放；支持 `timeout=0` 立即失败与 `timeout>0` 抖动排队，定义 `SessionStorageError`、`SessionLockError`、`SessionConflictError`、`SessionStorageBusyError` 及 `is_sqlite_busy_error()`。
+  - `session/store.py` & `session/__init__.py`：全量切换显式事务控制（`isolation_level=None`），启用 `PRAGMA synchronous = FULL`、`PRAGMA journal_size_limit = 64MiB` 与短 `PRAGMA busy_timeout = 2000` 配合应用层随机抖动退避重试（总预算 `10s`）；冷启动（`user_version == 0`）通过 `.locks/_db_init.lock` 串行化开启 `WAL` 与建表；`append()` 走显式 `BEGIN IMMEDIATE … COMMIT`，将数据库 `UNIQUE(session_id, sequence)` 冲突转为 `SessionConflictError`，并严格区分锁忙（`SessionStorageBusyError`）与数据库损坏（`ValueError`）；`SessionStore.create/open` 支持 `lock`、`lock_timeout`、`lock_owner`、上下文管理器、`close()`、`reload()`，其中 `open(..., lock=True)` 严格“先拿锁再读库”且失败自动释锁；`write_tool_output()` 改为同目录临时文件 + `os.replace()` 原子落盘；`list_sessions()` 保持无锁只读。
+  - `session/search.py`：为 `SessionSearchIndex.sync()` 与 `rebuild()` 增加 `.locks/_search_index.lock` 跨进程串行锁，拿锁后重检 `last_indexed_event_id` 避免并发同步重复累加 `message_count`；有效索引库 `rebuild()` / `--reindex` 改为单个 `BEGIN IMMEDIATE` 事务内清空重填（不删磁盘文件，保证并发只读查询不断流）；`_open_existing_index()` 遇到锁忙直接抛出 `SessionStorageBusyError` 绝不误判损坏或删库；`search()` / `list_recent()` 同步完成后走纯只读 URI（`?mode=ro`）无锁并发查询。
+  - `cli.py`、`core/subagent.py` & `eval.py`：`oimate`、`oimate chat`、`oimate resume`、`SubagentTool` 与 `oimate eval` 统一持同会话独占写锁运行并在退出/异常时释放（`oimate resume` 在启动 MCP Server 前先拿锁，被占用时立即提示持有者与 `oimate trace <id>` 只读查看）；`oimate sessions` 与 `oimate trace` 保持完全无锁只读。
 
-## [ ] 27. 定时与事件触发
+  ![会话存储多进程并发流程](images/session-concurrency-flow.png)
+
+## [ ] 26. 定时与事件触发
 
 - **需求描述**：
-  - 让 OIMate 能按计划主动执行任务（如每日简报、定时整理）。
+  - 让 OIMate 能按计划主动执行任务（如每日简报、定时整理等）。
 - **需要做到**：
-  - 支持按 Cron 表达式配置周期任务，并指定工作区和指令；
+  - 支持配置周期任务，并指定工作区和指令；
   - 每次触发生成独立、可追溯的会话；无人值守时按策略自动放行或直接拒绝，不阻塞等待人工确认；
   - 可以查看最近的触发状态和执行结果。
 
-## [ ] 28. IM 通道接入
+## [ ] 27. IM 通道接入
 
 - **需求描述**：
   - 通过手机上的常用聊天工具（如飞书、Telegram）远程使用本机 OIMate。
@@ -381,7 +379,7 @@
   - 只响应白名单用户，其他消息直接忽略；
   - 与本机 CLI 共享会话记录，可以互相查看历史。
 
-## [ ] 29. 混合检索增强记忆
+## [ ] 28. 混合检索增强记忆
 
 - **需求描述**：
   - 历史会话和工作区笔记变多后，在保持纯文本可读的前提下提升检索准确率。
@@ -392,7 +390,16 @@
 
 ---
 
-> 以下为候选扩展项（30–49 偏高契合度，50–55 偏进阶扩展），后续按实际使用需求排期。
+> 以下为候选扩展项（29–49 偏高契合度，50–55 偏进阶扩展），后续按实际使用需求排期。
+
+## [ ] 29. 图片与常见文档读取（Vision / PDF / Office）
+
+- **需求描述**：
+  - 支持直接读取本地截图、PDF 和常见办公文档。
+- **需要做到**：
+  - 对话中可以引用本地图片交给模型查看，单张图片有大小上限；
+  - 能提取 PDF、Word、Excel 的文本内容；
+  - 同样受超长输出落盘约束。
 
 ## [ ] 30. 终端常用斜杠命令（`/new`、`/model`、`/skills`、`/memory`）
 
