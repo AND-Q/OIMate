@@ -189,7 +189,7 @@ def render_cron_jobs(
 
     console.print(table)
     console.print(
-        "[dim]Run now: oimate cron run <name>  |  History: oimate cron status [name]  |  "
+        "[dim]Run now: oimate cron run <name>  |  History: oimate cron status \\[name]  |  "
         "Daemon: oimate cron start[/dim]"
     )
 
