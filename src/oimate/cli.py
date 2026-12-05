@@ -14,6 +14,7 @@ from rich.markup import escape as escape_markup
 from oimate.config import Config, load_config, resolve_oimate_home
 from oimate.core.context import CHAT_SYSTEM_PROMPT, DEFAULT_SYSTEM_PROMPT
 from oimate.core.loop import AgentLoop
+from oimate.core.subagent import SubagentTool
 from oimate.eval import (
     EvalRunResult,
     resolve_pricing,
@@ -58,6 +59,7 @@ def build_default_registry(config: Config | None = None) -> ToolRegistry:
     memory_tool = MemoryTool(memory_dir=config.memory_dir if config is not None else None)
     skills_dir = config.skills_dir if config is not None else None
     sessions_dir = config.sessions_dir if config is not None else None
+    effective_config = config or Config()
     return ToolRegistry(
         [
             ReadFileTool(),
@@ -69,6 +71,7 @@ def build_default_registry(config: Config | None = None) -> ToolRegistry:
             LoadSkillTool(skills_dir=skills_dir),
             SaveSkillTool(skills_dir=skills_dir),
             SessionSearchTool(sessions_dir=sessions_dir),
+            SubagentTool(config=effective_config),
             TodoWriteTool(),
             WebFetchTool(),
             search_tool,
@@ -243,6 +246,12 @@ def build_parser() -> argparse.ArgumentParser:
         default=False,
         help="Force rebuild the full-text search index (search_index.db) from sessions.db.",
     )
+    sessions_p.add_argument(
+        "--all",
+        action="store_true",
+        default=False,
+        help="Include subagent sessions (hidden by default).",
+    )
 
     trace_p = sub.add_parser(
         "trace",
@@ -385,7 +394,12 @@ async def _run_async(args: argparse.Namespace) -> int:
                 f"{stats.messages_indexed} message(s) ({stats.duration_ms} ms)."
             )
             return 0
-        render_sessions_list(console, list_sessions(sessions_dir), limit=args.limit)
+        render_sessions_list(
+            console,
+            list_sessions(sessions_dir, include_subagents=args.all),
+            limit=args.limit,
+            show_kind=args.all,
+        )
         return 0
 
     if args.command == "trace":

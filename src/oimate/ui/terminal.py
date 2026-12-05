@@ -69,6 +69,7 @@ def render_sessions_list(
     sessions: list[SessionSummary],
     *,
     limit: int = 20,
+    show_kind: bool = False,
 ) -> None:
     """以简洁表格渲染历史会话列表，无历史会话时打印友好引导提示"""
     if not sessions:
@@ -78,15 +79,34 @@ def render_sessions_list(
     visible = sessions[:limit] if limit > 0 else sessions
     table = Table(show_header=True, header_style="bold")
     table.add_column("Session ID", style="cyan", no_wrap=True)
+    if show_kind:
+        table.add_column("Kind", no_wrap=True)
     table.add_column("Created", no_wrap=True)
     table.add_column("Workspace")
+    if show_kind:
+        table.add_column("Parent / Label")
 
     for summary in visible:
-        table.add_row(
-            escape_markup(summary.session_id),
-            escape_markup(_format_local_timestamp(summary.created_at)),
-            escape_markup(summary.workspace),
-        )
+        if show_kind:
+            detail_parts: list[str] = []
+            if summary.parent_session_id:
+                detail_parts.append(f"parent={summary.parent_session_id}")
+            if summary.subagent_label:
+                detail_parts.append(summary.subagent_label)
+            detail = " | ".join(detail_parts) if detail_parts else "-"
+            table.add_row(
+                escape_markup(summary.session_id),
+                escape_markup(summary.session_kind),
+                escape_markup(_format_local_timestamp(summary.created_at)),
+                escape_markup(summary.workspace),
+                escape_markup(detail),
+            )
+        else:
+            table.add_row(
+                escape_markup(summary.session_id),
+                escape_markup(_format_local_timestamp(summary.created_at)),
+                escape_markup(summary.workspace),
+            )
 
     console.print(table)
     if len(visible) < len(sessions):
@@ -131,11 +151,25 @@ def render_session_trace(console: Console, events: list[SessionEvent]) -> None:
         if isinstance(ev, CompactionEvent) and ev.prefix_hash != prefix_chain[-1]:
             prefix_chain.append(ev.prefix_hash)
 
+    extra_header_lines: list[str] = []
+    if start.session_kind != "interactive":
+        extra_header_lines.append(f"Kind:      {escape_markup(start.session_kind)}")
+    if start.subagent_label:
+        extra_header_lines.append(f"Label:     {escape_markup(start.subagent_label)}")
+    if start.parent_session_id:
+        call_suffix = (
+            f" (call {escape_markup(start.parent_call_id)})" if start.parent_call_id else ""
+        )
+        extra_header_lines.append(
+            f"Parent:    [cyan]{escape_markup(start.parent_session_id)}[/cyan]{call_suffix}"
+        )
+    extra_header = ("\n" + "\n".join(extra_header_lines)) if extra_header_lines else ""
+
     console.print(
         Panel(
             f"Session:   [cyan]{escape_markup(start.session_id)}[/cyan]\n"
             f"Created:   {escape_markup(_format_local_timestamp(start.created_at))}\n"
-            f"Mode:      {mode}\n"
+            f"Mode:      {mode}{extra_header}\n"
             f"Model:     [green]{escape_markup(start.model)}[/green]\n"
             f"Workspace: {escape_markup(start.workspace)}\n"
             f"Prefix:    [dim]{escape_markup(' → '.join(prefix_chain))}[/dim]",
@@ -145,6 +179,8 @@ def render_session_trace(console: Console, events: list[SessionEvent]) -> None:
     )
 
     total_usage = TokenUsage()
+    subagent_usage_total = TokenUsage()
+    subagent_runs = 0
     turns = 0
     assistant_steps = 0
     tool_total = 0
@@ -229,6 +265,9 @@ def render_session_trace(console: Console, events: list[SessionEvent]) -> None:
         elif isinstance(ev, ToolResultEvent):
             tool_total += 1
             tool_duration_ms += ev.duration_ms
+            if ev.subagent_usage is not None:
+                total_usage = total_usage + ev.subagent_usage
+                subagent_usage_total = subagent_usage_total + ev.subagent_usage
             if ev.is_error or ev.status != "ok":
                 tool_err += 1
                 style = "red"
@@ -244,6 +283,24 @@ def render_session_trace(console: Console, events: list[SessionEvent]) -> None:
                 f"{seq_tag} [{style}]→ {escape_markup(ev.tool_name)}  "
                 f"{ev.status} ({ev.duration_ms:,}ms)[/{style}]{spill_part}"
             )
+            meta = ev.metadata if isinstance(ev.metadata, dict) else {}
+            sub_sid = meta.get("subagent_session_id")
+            if isinstance(sub_sid, str) or ev.subagent_usage is not None:
+                subagent_runs += 1
+                sub_parts: list[str] = []
+                if isinstance(sub_sid, str):
+                    sub_parts.append(f"session={sub_sid}")
+                sub_label = meta.get("subagent_label")
+                if isinstance(sub_label, str) and sub_label:
+                    sub_parts.append(f"label={sub_label}")
+                sub_steps = meta.get("subagent_steps")
+                if isinstance(sub_steps, int):
+                    sub_parts.append(f"{sub_steps} steps")
+                if ev.subagent_usage is not None:
+                    sub_parts.append(_format_usage(ev.subagent_usage))
+                console.print(
+                    f"              [dim]↳ subagent: {escape_markup(' | '.join(sub_parts))}[/dim]"
+                )
             if ev.is_error and ev.content.strip():
                 console.print(
                     f"              [dim red]"
@@ -281,13 +338,18 @@ def render_session_trace(console: Console, events: list[SessionEvent]) -> None:
             )
 
     hit_pct = total_usage.cache_hit_rate * 100.0
+    subagent_summary_line = (
+        f"\nSubagents:   {subagent_runs} run(s)  ({_format_usage(subagent_usage_total)})"
+        if subagent_runs > 0
+        else ""
+    )
     console.print()
     console.print(
         Panel(
             f"Turns:       {turns}   Steps: {assistant_steps}   "
             f"Tools: {tool_total} ({tool_ok} ok / {tool_err} err)   "
             f"Tool time: {tool_duration_ms:,}ms\n"
-            f"Compactions: {compactions}   Errors: {errors}\n"
+            f"Compactions: {compactions}   Errors: {errors}{subagent_summary_line}\n"
             f"Tokens:      uncached_in={total_usage.uncached_input_tokens:,} | "
             f"cache_read={total_usage.cache_read_tokens:,} | "
             f"cache_write={total_usage.cache_write_tokens:,} | "
@@ -474,6 +536,17 @@ def _format_tool_start_args(tool_name: str, arguments: dict[str, Any]) -> str:
                 else ""
             )
             return f"{cmd_preview}{suffix}"
+
+    if tool_name == "subagent":
+        label = arguments.get("label")
+        task = arguments.get("task")
+        label_prefix = (
+            f"[{_single_line_preview(label, max_chars=50)}] "
+            if isinstance(label, str) and label.strip()
+            else ""
+        )
+        if isinstance(task, str) and task.strip():
+            return f"{label_prefix}{_single_line_preview(task, max_chars=120)}"
 
     return _single_line_preview(json.dumps(arguments, ensure_ascii=False), max_chars=160)
 
@@ -992,18 +1065,29 @@ class TerminalUI:
         """执行单轮对话，订阅 AgentLoop 的事件流并渲染到终端"""
         thinking_stream = _ThinkingStreamRenderer(self.console, expanded=self._show_thinking)
         md_stream = MarkdownStreamRenderer(self.console)
+        subagent_live: Live | None = None
+
+        def _stop_subagent_live() -> None:
+            nonlocal subagent_live
+            if subagent_live is not None:
+                subagent_live.stop()
+                subagent_live = None
 
         try:
             async for event in loop.run_turn(user_text):
                 if isinstance(event, ReasoningDeltaEvent):
+                    _stop_subagent_live()
                     thinking_stream.feed(event.text)
                 elif isinstance(event, TextDeltaEvent):
+                    _stop_subagent_live()
                     thinking_stream.finish()
                     md_stream.feed(event.text)
                 elif isinstance(event, AssistantDoneEvent):
+                    _stop_subagent_live()
                     thinking_stream.finish()
                     md_stream.finish()
                 elif isinstance(event, ToolStartEvent):
+                    _stop_subagent_live()
                     thinking_stream.finish()
                     md_stream.finish()
                     args_summary = escape_markup(
@@ -1013,27 +1097,64 @@ class TerminalUI:
                         f"[bold cyan]⚙ {escape_markup(event.tool_name)}[/bold cyan] "
                         f"[dim]{args_summary}[/dim]"
                     )
+                    if (
+                        event.tool_name == "subagent"
+                        and self.console.is_terminal
+                        and not self.console.is_dumb_terminal
+                    ):
+                        raw_label = event.arguments.get("label")
+                        label_text = (
+                            _single_line_preview(raw_label, max_chars=50)
+                            if isinstance(raw_label, str) and raw_label.strip()
+                            else ""
+                        )
+                        status_msg = (
+                            f"  ⋯ Running subagent: {label_text}…"
+                            if label_text
+                            else "  ⋯ Running subagent…"
+                        )
+                        subagent_live = Live(
+                            Text(status_msg, style="dim italic"),
+                            console=self.console,
+                            auto_refresh=False,
+                            transient=True,
+                        )
+                        subagent_live.start(refresh=True)
                 elif isinstance(event, ToolApprovalEvent):
                     if event.decision == "auto_approved":
+                        _stop_subagent_live()
                         self.console.print(f"  [dim]✓ {escape_markup(event.reason)}[/dim]")
                     elif event.decision in ("deny", "ask_denied"):
+                        _stop_subagent_live()
                         self.console.print(
                             f"  [red]✗ {event.decision}: {escape_markup(event.reason)}[/red]"
                         )
                 elif isinstance(event, ToolFinishEvent):
+                    _stop_subagent_live()
                     style = "red" if event.is_error else "green"
                     spill_part = (
                         f"  [dim]spilled → {escape_markup(event.artifact_path)}[/dim]"
                         if event.artifact_path
                         else ""
                     )
+                    sub_part = ""
+                    if event.subagent_session_id or event.subagent_usage is not None:
+                        parts: list[str] = []
+                        if event.subagent_session_id:
+                            parts.append(f"subagent={event.subagent_session_id}")
+                        if event.subagent_steps is not None:
+                            parts.append(f"{event.subagent_steps} steps")
+                        if event.subagent_usage is not None:
+                            parts.append(_format_usage(event.subagent_usage))
+                        sub_part = f"  [dim]{escape_markup('[' + ' | '.join(parts) + ']')}[/dim]"
                     preview = escape_markup(_preview_text(event.content))
                     self.console.print(
                         f"  [{style}]→ {event.status} ({event.duration_ms}ms)[/{style}]"
-                        f"{spill_part}\n"
+                        f"{sub_part}{spill_part}\n"
                         f"[dim]{preview}[/dim]",
                     )
                 elif isinstance(event, CompactionNoticeEvent):
+                    _stop_subagent_live()
                     if event.status == "compacted":
                         self.console.print(
                             f"[dim]⟳ Context compacted "
@@ -1044,15 +1165,18 @@ class TerminalUI:
                     else:
                         self.console.print(f"[yellow]⟳ {escape_markup(event.reason)}[/yellow]")
                 elif isinstance(event, TurnErrorEvent):
+                    _stop_subagent_live()
                     thinking_stream.finish()
                     md_stream.finish()
                     self.console.print(f"[bold red]⚠ {event.code}:[/bold red] {event.message}")
                 elif isinstance(event, TurnDoneEvent):
+                    _stop_subagent_live()
                     thinking_stream.finish()
                     md_stream.finish()
                     self.console.print(
                         f"[dim]── steps={event.steps} | {_format_usage(event.usage)} ──[/dim]"
                     )
         finally:
+            _stop_subagent_live()
             thinking_stream.finish()
             md_stream.finish()

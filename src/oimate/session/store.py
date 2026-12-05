@@ -12,6 +12,7 @@ from pathlib import Path
 
 from oimate.session.events import (
     SessionEvent,
+    SessionKind,
     SessionStartEvent,
     parse_session_event,
 )
@@ -83,6 +84,9 @@ class SessionSummary:
     workspace: str
     model: str
     event_count: int
+    session_kind: SessionKind = "interactive"
+    parent_session_id: str | None = None
+    subagent_label: str | None = None
 
 
 class SessionStore:
@@ -203,8 +207,12 @@ def _wrap_long_lines(text: str, width: int = SPILL_WRAP_WIDTH) -> str:
     return "".join(chunks)
 
 
-def list_sessions(sessions_dir: Path) -> list[SessionSummary]:
-    """列出已有会话，按最近活跃（最新写入事件）倒序排列，最近活跃的排在最前"""
+def list_sessions(
+    sessions_dir: Path,
+    *,
+    include_subagents: bool = False,
+) -> list[SessionSummary]:
+    """列出已有会话，按最近活跃倒序排列；默认过滤子代理会话，传 include_subagents=True 时包含"""
     db_path = sessions_dir / _DB_FILENAME
     if not db_path.is_file():
         return []
@@ -230,6 +238,8 @@ def list_sessions(sessions_dir: Path) -> list[SessionSummary]:
             continue
         if not isinstance(first, SessionStartEvent):
             continue
+        if not include_subagents and first.session_kind == "subagent":
+            continue
         summaries.append(
             SessionSummary(
                 session_id=session_id,
@@ -237,6 +247,9 @@ def list_sessions(sessions_dir: Path) -> list[SessionSummary]:
                 workspace=first.workspace,
                 model=first.model,
                 event_count=event_count,
+                session_kind=first.session_kind,
+                parent_session_id=first.parent_session_id,
+                subagent_label=first.subagent_label,
             )
         )
     return summaries

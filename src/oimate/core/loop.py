@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import time
 from collections.abc import AsyncIterator
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Literal
 
@@ -100,7 +100,7 @@ class ToolApprovalEvent:
 
 @dataclass(frozen=True)
 class ToolFinishEvent:
-    """单次工具调用结束事件，携带输出结果、状态、耗时与落盘路径（一个工具执行结束）"""
+    """单次工具调用结束事件，携带输出结果、状态、耗时、落盘路径及可选子代理摘要"""
 
     call_id: str
     tool_name: str
@@ -109,6 +109,10 @@ class ToolFinishEvent:
     status: str
     duration_ms: int
     artifact_path: str | None = None
+    subagent_session_id: str | None = None
+    subagent_label: str | None = None
+    subagent_steps: int | None = None
+    subagent_usage: TokenUsage | None = None
 
 
 @dataclass(frozen=True)
@@ -178,6 +182,9 @@ class AgentLoop:
         config: Config,
         system_prompt: str = DEFAULT_SYSTEM_PROMPT,
         session_kind: SessionKind = "interactive",
+        parent_session_id: str | None = None,
+        parent_call_id: str | None = None,
+        subagent_label: str | None = None,
     ) -> None:
         self.provider = provider # 模型适配器，负责与 LLM 交互
         self.store = store  # 会话事件存储器，负责记录所有对话与工具调用的事件
@@ -187,6 +194,15 @@ class AgentLoop:
         self.config = config # 配置对象，包含超时、最大步数等参数
         self._base_system_prompt = system_prompt # 系统提示词，作为 LLM 的初始上下文
         self._session_kind: SessionKind = session_kind  # 会话来源类型，写入 session_start 事件
+        self._parent_session_id = parent_session_id
+        self._parent_call_id = parent_call_id
+        self._subagent_label = subagent_label
+        # 为需要复用主会话运行时的工具（如 subagent）补齐 provider 与父工具集，不引入循环导入
+        all_tools = registry.all_sorted()
+        for tool in all_tools:
+            binder = getattr(tool, "bind_subagent_runtime", None)
+            if callable(binder):
+                binder(provider, all_tools)
         # 生成工具规格列表，用于传递给 LLM，描述可用工具及其参数
         self._tool_specs = tool_specs_from_registry(registry)
         # 追踪本会话已读/已写文件版本，新建会话为空，resume 时从历史事件重放还原
@@ -243,7 +259,12 @@ class AgentLoop:
             oimate_home=self.config.oimate_home,
             workspace=self.workspace,
         )
-        memory_snapshot = load_memory_snapshot(self.config.memory_dir)
+        # 子代理专注只读调研，跳过个人长期记忆以保持上下文精简
+        memory_snapshot = (
+            MemorySnapshot()
+            if self._session_kind == "subagent"
+            else load_memory_snapshot(self.config.memory_dir)
+        )
         skills_snapshot = (
             discover_skills(self.config.skills_dir)
             if self.registry.get("load_skill") is not None
@@ -283,6 +304,9 @@ class AgentLoop:
             system_prompt=system_prompt,
             prefix_hash=prefix_hash,
             session_kind=self._session_kind,
+            parent_session_id=self._parent_session_id,
+            parent_call_id=self._parent_call_id,
+            subagent_label=self._subagent_label,
             tool_names=self.registry.names(),
             rule_files=rules_result.rule_files,
             memory_summary=memory_snapshot.summary_items,
@@ -293,13 +317,15 @@ class AgentLoop:
         return event
 
     def session_usage(self) -> TokenUsage:
-        """汇总本会话中所有助手回复与自动审查所消耗的 Token"""
+        """汇总本会话中所有助手回复、自动审查与子代理累计消耗的 Token"""
         total = TokenUsage()
         for ev in self.store.events:
             if isinstance(ev, AssistantMessageEvent):
                 total = total + ev.usage
             elif isinstance(ev, ApprovalEvent) and ev.reviewer_usage is not None:
                 total = total + ev.reviewer_usage
+            elif isinstance(ev, ToolResultEvent) and ev.subagent_usage is not None:
+                total = total + ev.subagent_usage
         return total
 
     def _record_compaction_failure(
@@ -416,8 +442,12 @@ class AgentLoop:
         # 如果是已有会话，它什么也不写
         self.ensure_started()
         
-        # 仅在带工具的 Agent 会话中向 runtime_context 注入会话专属 scratch_dir，不污染静态前缀
-        scratch_dir = self.store.scratch_dir if self.registry.names() else None
+        # 仅在带工具的非子代理会话中注入 scratch_dir，子代理只读无需临时写入目录
+        scratch_dir = (
+            self.store.scratch_dir
+            if self.registry.names() and self._session_kind != "subagent"
+            else None
+        )
         # 写入用户消息
         self.store.append(
             UserMessageEvent(
@@ -545,6 +575,8 @@ class AgentLoop:
                         if result_ev.approval.reviewer_usage is not None:
                             turn_usage = turn_usage + result_ev.approval.reviewer_usage
                         yield result_ev.approval
+                    if result_ev.finish.subagent_usage is not None:
+                        turn_usage = turn_usage + result_ev.finish.subagent_usage
                     yield result_ev.finish
 
                     if result_ev.doom_loop_reason is not None:
@@ -587,10 +619,22 @@ class AgentLoop:
                         )
                         return
 
-            # 用户在工具执行期间按 Ctrl+C 取消时补写结果
+            # 用户在工具执行期间按 Ctrl+C 取消时补写结果，若子代理已消耗 Token 则一并落账
             except asyncio.CancelledError:
                 for pending in response.tool_calls:
                     if pending.id not in completed_ids:
+                        sub_usage: TokenUsage | None = None
+                        sub_meta: dict[str, Any] | None = None
+                        pending_tool = self.registry.get(pending.name)
+                        consumer = (
+                            getattr(pending_tool, "consume_cancelled_run", None)
+                            if pending_tool is not None
+                            else None
+                        )
+                        if callable(consumer):
+                            recovered = consumer(pending.id)
+                            if recovered is not None:
+                                sub_usage, sub_meta = recovered
                         self.store.append(
                             ToolResultEvent(
                                 sequence=self.store.next_sequence(),
@@ -600,6 +644,8 @@ class AgentLoop:
                                 is_error=True,
                                 status="cancelled",
                                 duration_ms=0,
+                                subagent_usage=sub_usage,
+                                metadata=sub_meta,
                             )
                         )
                 raise
@@ -625,6 +671,7 @@ class AgentLoop:
         approval: ToolApprovalEvent | None = None,
         risk_level: RiskLevel | None = None,
         artifact_path: str | None = None,
+        subagent_usage: TokenUsage | None = None,
         metadata: dict[str, Any] | None = None,
     ) -> _ToolStepOutcome:
         """更新 Doom-Loop 状态、按需在当前结果末尾追加提示、写库并打包返回事件"""
@@ -647,6 +694,7 @@ class AgentLoop:
                 status=status,
                 duration_ms=duration_ms,
                 artifact_path=artifact_path,
+                subagent_usage=subagent_usage,
                 metadata=metadata,
             )
         )
@@ -656,6 +704,22 @@ class AgentLoop:
                 f"Stopped turn after {verdict.count} consecutive identical "
                 f"failures on tool '{call.name}'."
             )
+        sub_sid = (
+            metadata.get("subagent_session_id")
+            if isinstance(metadata, dict)
+            and isinstance(metadata.get("subagent_session_id"), str)
+            else None
+        )
+        sub_label = (
+            metadata.get("subagent_label")
+            if isinstance(metadata, dict) and isinstance(metadata.get("subagent_label"), str)
+            else None
+        )
+        sub_steps = (
+            metadata.get("subagent_steps")
+            if isinstance(metadata, dict) and isinstance(metadata.get("subagent_steps"), int)
+            else None
+        )
         return _ToolStepOutcome(
             approval=approval,
             finish=ToolFinishEvent(
@@ -666,6 +730,10 @@ class AgentLoop:
                 status=ev.status,
                 duration_ms=ev.duration_ms,
                 artifact_path=ev.artifact_path,
+                subagent_session_id=sub_sid,
+                subagent_label=sub_label,
+                subagent_steps=sub_steps,
+                subagent_usage=ev.subagent_usage,
             ),
             doom_loop_reason=doom_loop_reason,
         )
@@ -761,11 +829,12 @@ class AgentLoop:
                 risk_level=tool.risk_level,
             )
 
-        # 执行工具
+        # 执行工具（注入当前 call_id 供子代理建立父子调用追溯链）
+        call_ctx = replace(tool_ctx, call_id=call.id)
         t0 = time.monotonic()
         raw_metadata: dict[str, Any] | None = None
         try:
-            res = await tool.execute(call.arguments, tool_ctx)
+            res = await tool.execute(call.arguments, call_ctx)
             content = res.content
             is_error = res.is_error
             status = res.status
@@ -778,13 +847,16 @@ class AgentLoop:
             status = "error"
         duration_ms = int((time.monotonic() - t0) * 1000)
 
+        # 子代理的用量与子会话引用无论成功或失败都必须提取落库，避免丢账与断链
+        subagent_usage, cleaned_metadata = _extract_subagent_metadata(raw_metadata)
+
         # 透传成功工具的结构化元信息（如 read_file 快照、todo_write 清单）随事件落库
         result_metadata: dict[str, Any] | None = None
         if not is_error and status == "ok":
-            if raw_metadata is not None:
-                result_metadata = raw_metadata
-            if call.name == "read_file" and raw_metadata is not None:
-                self._read_tracker.record_read(raw_metadata)
+            if cleaned_metadata is not None:
+                result_metadata = cleaned_metadata
+            if call.name == "read_file" and cleaned_metadata is not None:
+                self._read_tracker.record_read(cleaned_metadata)
             # 如果是写文件或编辑文件，记录写入的文件快照
             elif call.name in ("write_file", "edit_file"):
                 raw_path = call.arguments.get("path")
@@ -795,6 +867,8 @@ class AgentLoop:
                         self._read_tracker.record_write(
                             snap, full_write=(call.name == "write_file")
                         )
+        elif cleaned_metadata is not None and "subagent_session_id" in cleaned_metadata:
+            result_metadata = cleaned_metadata
 
         # 非 read_file 工具的超长输出在写入事件前落盘，上下文仅保留首尾片段与文件路径
         artifact_path: str | None = None
@@ -817,8 +891,25 @@ class AgentLoop:
             approval=approval_ev,
             risk_level=tool.risk_level,
             artifact_path=artifact_path,
+            subagent_usage=subagent_usage,
             metadata=result_metadata,
         )
+
+
+def _extract_subagent_metadata(
+    raw_metadata: dict[str, Any] | None,
+) -> tuple[TokenUsage | None, dict[str, Any] | None]:
+    """从工具返回的 metadata 中拆出强类型 subagent_usage，避免在事件中重复存两份"""
+    if raw_metadata is None or "subagent_usage" not in raw_metadata:
+        return None, raw_metadata
+    raw_usage = raw_metadata.get("subagent_usage")
+    subagent_usage: TokenUsage | None = None
+    if isinstance(raw_usage, TokenUsage):
+        subagent_usage = raw_usage
+    elif isinstance(raw_usage, dict):
+        subagent_usage = TokenUsage.model_validate(raw_usage)
+    cleaned = {k: v for k, v in raw_metadata.items() if k != "subagent_usage"}
+    return subagent_usage, (cleaned or None)
 
 
 def _build_spilled_preview(content: str, artifact_path: Path, max_chars: int) -> str:

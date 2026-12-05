@@ -12,12 +12,13 @@ ToolStatus = Literal["ok", "error", "denied", "timeout", "cancelled"]
 
 @dataclass(frozen=True)
 class ToolContext:
-    """传给 L1 工具的无状态执行上下文，包含工作目录、超时、输出上限与可选当前会话 ID"""
+    """传给 L1 工具的无状态执行上下文，包含工作目录、超时、输出上限与可选会话/调用 ID"""
 
     workspace: Path
     shell_timeout_s: int = 60
     max_output_chars: int = 12_000
     session_id: str | None = None
+    call_id: str | None = None
 
 
 @dataclass(frozen=True)

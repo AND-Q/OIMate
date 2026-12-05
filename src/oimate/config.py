@@ -73,6 +73,7 @@ class Config(BaseModel):
     context_window: int = 128_000
     compact_threshold: float = Field(default=0.8, gt=0.0, le=1.0)
     max_steps: int = 25
+    subagent_max_steps: int = Field(default=15, ge=1)
     shell_timeout_s: int = 60
     max_tool_output_chars: int = 12_000
     temperature: float | None = None
@@ -157,6 +158,7 @@ def load_config(
             for k in (
                 "compact_threshold",
                 "max_steps",
+                "subagent_max_steps",
                 "shell_timeout_s",
                 "max_tool_output_chars",
             ):
@@ -177,6 +179,7 @@ def load_config(
             "context_window",
             "compact_threshold",
             "max_steps",
+            "subagent_max_steps",
             "shell_timeout_s",
             "max_tool_output_chars",
             "temperature",

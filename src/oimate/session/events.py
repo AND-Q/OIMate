@@ -44,6 +44,10 @@ class SessionStartEvent(_BaseEvent):
     prefix_hash: str
     # 会话来源类型：interactive（普通交互）、subagent（子代理）、scheduled（定时任务）
     session_kind: SessionKind = "interactive"
+    # 子代理来源追溯字段：触发该子会话的父会话 ID、父工具调用 ID 与可选短标签
+    parent_session_id: str | None = None
+    parent_call_id: str | None = None
+    subagent_label: str | None = None
     tool_names: list[str] = Field(default_factory=list)
     # 会话启动时已加载并冻结的规则文件路径列表，供恢复与回放展示
     rule_files: list[str] = Field(default_factory=list)
@@ -103,7 +107,9 @@ class ToolResultEvent(_BaseEvent):
     duration_ms: int = 0
     # 超长工具输出落盘后的文件路径，未触发落盘时为 None
     artifact_path: str | None = None
-    # 可选结构化元信息（如文件读写快照），仅落库供 L2 重放状态，不发给模型
+    # 子代理工具执行期间累计消耗的 Token 用量，供主会话汇总统计（不发给模型）
+    subagent_usage: TokenUsage | None = None
+    # 可选结构化元信息（如文件读写快照、子代理会话 ID），仅落库供 L2 重放与回放，不发给模型
     metadata: dict[str, Any] | None = None
 
 

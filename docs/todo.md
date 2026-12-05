@@ -331,7 +331,7 @@
 
   ![跨会话历史检索流程](images/session-search-flow.png)
 
-## [ ] 24. 上下文隔离子代理（`subagent`）
+## [x] 24. 上下文隔离子代理（`subagent`）
 
 - **需求描述**：
   - 遇到高噪音的目录探查或资料阅读子任务时，派生独立上下文执行，只把精炼结论带回主会话。
@@ -339,6 +339,12 @@
   - 子代理只有只读工具，有独立的上下文和更小的步数上限；
   - 子代理的执行轨迹能追溯到主会话，Token 用量计入主会话统计；
   - 主会话只接收最终结论。
+- **实现说明**：
+  - `config.py`、`tools/base.py`、`session/events.py`、`session/store.py`：新增 `subagent_max_steps` 配置项（默认 `15`，支持 `[runtime]` 与顶层写法）；`ToolContext` 补充可选 `call_id`；`SessionStartEvent` 新增 `parent_session_id`、`parent_call_id`、`subagent_label` 双向血缘字段；`ToolResultEvent` 新增强类型 `subagent_usage: TokenUsage | None`；`list_sessions()` 默认过滤 `session_kind == "subagent"` 并支持 `include_subagents=True`。
+  - `core/context.py`、`core/subagent.py`、`core/loop.py`：新增静态 `SUBAGENT_SYSTEM_PROMPT`（加载项目 `AGENTS.md` 与 Skills 索引、跳过个人 `memory` 与 `scratch_dir`，跨次调用共享 Prefix Cache）并在 `DEFAULT_SYSTEM_PROMPT` 补充委派引导；在 L2 实现 `SubagentTool`（`name="subagent"`, `risk_level="read"` 默认自动放行，参数 `task` + 可选 `context`/`label`，description 写明 `USE FOR / DO NOT USE FOR` 边界与自报须知），按白名单与只读风险级别双重裁剪父工具集（仅保留 `read_file`/`glob`/`grep`/`load_skill`/`session_search`/`web_fetch`/`web_search`，硬排除写/执行/MCP/`subagent` 自身），配无审批回调与无审查器的独立只读 `Gatekeeper`；步数达 `min(subagent_max_steps, max_steps)` 时自动补 1 次无工具收尾总结（`tools=[]`，标注 `status=max_steps_summarized`），异常或收尾失败时回捞最后非空助手文本作 partial 进展；`AgentLoop` 在 `run_turn`、`session_usage()` 及 `Ctrl+C` 取消补写路径中全量保留子会话引用并汇总 `subagent_usage`（不影响主会话自动压缩长度估算）。
+  - `cli.py` & `ui/terminal.py`：将 `SubagentTool` 注册进默认 Agent 工具集（共 14 个内置工具，`oimate chat` 仍无工具，`resume` 保持历史 `tool_names` 与 `prefix_hash` 不变）；`oimate sessions` 默认隐藏子代理（无参 `resume`/`trace` 自动跳过），新增 `--all` 展示子代理及其 `Parent / Label`；交互终端执行 `subagent` 期间显示单行瞬态 `⋯ Running subagent…`，完成后展示子会话 ID、步数、Token 摘要与精炼结论预览；`oimate trace` 回放父会话时在工具行展示子代理摘要并在 `Summary` 附注 `Subagents` 统计且计入总 Token，回放子会话时顶部面板展示 `Kind`、`Label` 与 `Parent`。
+
+  ![上下文隔离子代理 subagent 流程](images/subagent-flow.png)
 
 ## [ ] 25. 图片与常见文档读取（Vision / PDF / Office）
 
