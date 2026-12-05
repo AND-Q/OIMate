@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import contextlib
+import signal
 import sys
-from collections.abc import Sequence
+from collections.abc import AsyncIterator, Sequence
 from pathlib import Path
 
 from rich.console import Console
@@ -13,6 +15,15 @@ from rich.markup import escape as escape_markup
 
 from oimate.config import Config, load_config, resolve_oimate_home
 from oimate.core.context import CHAT_SYSTEM_PROMPT, DEFAULT_SYSTEM_PROMPT
+from oimate.core.cron import (
+    JOBS_FILENAME,
+    CronManageTool,
+    CronRunner,
+    CronStateStore,
+    load_cron_jobs,
+    remove_cron_job,
+    set_cron_job_enabled,
+)
 from oimate.core.loop import AgentLoop
 from oimate.core.subagent import SubagentTool
 from oimate.eval import (
@@ -38,6 +49,9 @@ from oimate.tools.todo import TodoWriteTool
 from oimate.tools.web import WebFetchTool, WebSearchTool
 from oimate.ui.terminal import (
     TerminalUI,
+    render_cron_jobs,
+    render_cron_run_result,
+    render_cron_status,
     render_eval_report,
     render_session_trace,
     render_sessions_list,
@@ -62,6 +76,7 @@ def build_default_registry(config: Config | None = None) -> ToolRegistry:
     effective_config = config or Config()
     return ToolRegistry(
         [
+            CronManageTool(cron_dir=effective_config.cron_dir),
             ReadFileTool(),
             WriteFileTool(),
             EditFileTool(),
@@ -308,6 +323,60 @@ def build_parser() -> argparse.ArgumentParser:
         help="Preserve workspace and session trace directories in temp storage for failed runs.",
     )
 
+    cron_p = sub.add_parser(
+        "cron",
+        help="Manage and run scheduled jobs configured in ~/.oimate/cron/jobs.toml.",
+    )
+    cron_sub = cron_p.add_subparsers(dest="cron_action")
+
+    cron_sub.add_parser("list", help="List configured scheduled jobs and their next run times.")
+
+    cron_status_p = cron_sub.add_parser(
+        "status",
+        help="Show recent scheduled/manual cron run records and session IDs.",
+    )
+    cron_status_p.add_argument(
+        "job_name",
+        nargs="?",
+        default=None,
+        help="Optional job name to filter run history.",
+    )
+    cron_status_p.add_argument(
+        "--limit",
+        type=int,
+        default=20,
+        metavar="N",
+        help="Maximum number of records to show (default: 20, 0 for all).",
+    )
+
+    cron_run_p = cron_sub.add_parser(
+        "run",
+        help="Trigger a configured cron job immediately (manual / external event trigger).",
+    )
+    cron_run_p.add_argument("job_name", help="Name of the job in jobs.toml to run now.")
+    _add_common_flags(cron_run_p, include_workspace=False)
+
+    cron_tick_p = cron_sub.add_parser(
+        "tick",
+        help="Check due jobs for the current local minute once, run them, and exit.",
+    )
+    _add_common_flags(cron_tick_p, include_workspace=False)
+
+    cron_start_p = cron_sub.add_parser(
+        "start",
+        help="Start the foreground cron scheduler loop (reloads jobs.toml each minute).",
+    )
+    _add_common_flags(cron_start_p, include_workspace=False)
+
+    cron_pause_p = cron_sub.add_parser("pause", help="Pause (disable) a configured cron job.")
+    cron_pause_p.add_argument("job_name", help="Name of the job to pause.")
+
+    cron_resume_p = cron_sub.add_parser("resume", help="Resume (enable) a paused cron job.")
+    cron_resume_p.add_argument("job_name", help="Name of the job to resume.")
+
+    cron_remove_p = cron_sub.add_parser("remove", help="Remove a configured cron job.")
+    cron_remove_p.add_argument("job_name", help="Name of the job to remove.")
+
     return parser
 
 
@@ -328,6 +397,13 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         parser.error("--no-mcp can only be used when starting a new agent session (`oimate`)")
     if args.command == "sessions" and args.limit < 0:
         parser.error("--limit must be >= 0")
+    if args.command == "cron":
+        if not args.cron_action:
+            parser.error(
+                "cron requires an action: list, status, run, tick, start, pause, resume, or remove"
+            )
+        if args.cron_action == "status" and args.limit < 0:
+            parser.error("--limit must be >= 0")
     if args.command == "eval":
         if args.runs < 1:
             parser.error("--runs must be >= 1")
@@ -380,6 +456,130 @@ def _build_loop(
         config=config,
         system_prompt=system_prompt,
     )
+
+
+def _build_cron_runner(config: Config) -> CronRunner:
+    """组装 L2 CronRunner，注入真实模型适配器、内置工具与按需启动的 MCP 管理器"""
+
+    def _make_provider(job_cfg: Config) -> OpenAICompatAdapter:
+        api_key = job_cfg.resolve_api_key()
+        return OpenAICompatAdapter(
+            api_key=api_key,
+            model=job_cfg.model,
+            base_url=job_cfg.base_url,
+            temperature=job_cfg.temperature,
+        )
+
+    @contextlib.asynccontextmanager
+    async def _open_mcp_tools(job_cfg: Config, workspace: Path) -> AsyncIterator[list[Tool]]:
+        manager = McpManager(_build_mcp_specs(job_cfg, workspace))
+        try:
+            yield await manager.start_all()
+        finally:
+            await manager.close_all()
+
+    return CronRunner(
+        config=config,
+        provider_factory=_make_provider,
+        registry_factory=build_default_registry,
+        mcp_tools_factory=_open_mcp_tools,
+    )
+
+
+async def _run_cron_command(args: argparse.Namespace, console: Console) -> int:
+    """执行 oimate cron {list,status,run,tick,start} 子命令"""
+    action = args.cron_action
+    if action == "list":
+        cron_dir = resolve_oimate_home() / "cron"
+        jobs = load_cron_jobs(cron_dir)
+        latest = CronStateStore(cron_dir).latest_run_by_job()
+        render_cron_jobs(
+            console,
+            jobs,
+            latest,
+            jobs_path=cron_dir / JOBS_FILENAME,
+        )
+        return 0
+
+    if action == "status":
+        cron_dir = resolve_oimate_home() / "cron"
+        all_runs = CronStateStore(cron_dir).list_runs(job_name=args.job_name, limit=0)
+        render_cron_status(
+            console,
+            all_runs,
+            job_name=args.job_name,
+            limit=args.limit,
+        )
+        return 0
+
+    if action == "pause":
+        cron_dir = resolve_oimate_home() / "cron"
+        job = set_cron_job_enabled(cron_dir, args.job_name, enabled=False)
+        console.print(f"[yellow]Paused[/yellow] cron job '[cyan]{escape_markup(job.name)}[/cyan]'.")
+        return 0
+
+    if action == "resume":
+        cron_dir = resolve_oimate_home() / "cron"
+        job = set_cron_job_enabled(cron_dir, args.job_name, enabled=True)
+        console.print(f"[green]Resumed[/green] cron job '[cyan]{escape_markup(job.name)}[/cyan]'.")
+        return 0
+
+    if action == "remove":
+        cron_dir = resolve_oimate_home() / "cron"
+        job = remove_cron_job(cron_dir, args.job_name)
+        console.print(f"[red]Removed[/red] cron job '[cyan]{escape_markup(job.name)}[/cyan]'.")
+        return 0
+
+    config = load_config(
+        model_override=args.model,
+        base_url_override=args.base_url,
+        api_key_env_override=args.api_key_env,
+    )
+    runner = _build_cron_runner(config)
+
+    if action == "run":
+        console.print(f"[dim]Running cron job '{escape_markup(args.job_name)}'…[/dim]")
+        record = await runner.run_job_by_name(args.job_name)
+        render_cron_run_result(console, record)
+        return 0 if record.status == "ok" else 1
+
+    if action == "tick":
+        records = await runner.tick(
+            on_start=lambda job, slot: console.print(
+                f"[dim][{escape_markup(slot)}] Triggered job '{escape_markup(job.name)}'…[/dim]"
+            ),
+            on_finish=lambda rec: render_cron_run_result(console, rec),
+        )
+        if not records:
+            console.print("[dim]No scheduled jobs due for this minute.[/dim]")
+            return 0
+        has_failure = any(rec.status in ("error", "timeout") for rec in records)
+        return 1 if has_failure else 0
+
+    if action == "start":
+        # 启动常驻守护进程前提前校验 API Key，避免等到任务触发才发现环境变量缺失
+        config.resolve_api_key()
+        stop_event = asyncio.Event()
+        loop = asyncio.get_running_loop()
+        installed_signals: list[signal.Signals] = []
+        for sig in (signal.SIGINT, signal.SIGTERM):
+            try:
+                loop.add_signal_handler(sig, stop_event.set)
+                installed_signals.append(sig)
+            except (NotImplementedError, RuntimeError):
+                pass
+        try:
+            await runner.serve(
+                on_log=lambda msg: console.print(escape_markup(msg)),
+                stop_event=stop_event,
+            )
+        finally:
+            for sig in installed_signals:
+                with contextlib.suppress(NotImplementedError, RuntimeError):
+                    loop.remove_signal_handler(sig)
+        return 0
+
+    raise ValueError(f"Unsupported cron action: {action}")
 
 
 async def _run_async(args: argparse.Namespace) -> int:
@@ -466,6 +666,9 @@ async def _run_async(args: argparse.Namespace) -> int:
         render_eval_report(console, report)
         return 0 if report.all_passed else 1
 
+    if args.command == "cron":
+        return await _run_cron_command(args, console)
+
     ui = TerminalUI(console=console)
     config = load_config(
         model_override=args.model,
@@ -476,9 +679,15 @@ async def _run_async(args: argparse.Namespace) -> int:
     if args.command == "resume":
         session_id: str | None = args.session_id
         if not session_id:
-            recent = list_sessions(config.sessions_dir)
+            recent = [
+                s for s in list_sessions(config.sessions_dir) if s.session_kind == "interactive"
+            ]
             if not recent:
-                console.print("[red]No existing sessions found to resume.[/red]")
+                console.print(
+                    "[red]No existing interactive sessions found to resume. "
+                    "Use 'oimate sessions' and 'oimate resume <session_id>' "
+                    "to resume a scheduled session.[/red]"
+                )
                 return 1
             session_id = recent[0].session_id
         # 先拿同会话独占写锁再读库与启动 MCP，避免会话已被占用时白启动子进程

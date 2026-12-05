@@ -249,6 +249,7 @@ class SessionSummary:
     session_kind: SessionKind = "interactive"
     parent_session_id: str | None = None
     subagent_label: str | None = None
+    scheduled_job: str | None = None
 
 
 class SessionStore:
@@ -526,6 +527,7 @@ def list_sessions(
                 session_kind=first.session_kind,
                 parent_session_id=first.parent_session_id,
                 subagent_label=first.subagent_label,
+                scheduled_job=first.scheduled_job,
             )
         )
     return summaries

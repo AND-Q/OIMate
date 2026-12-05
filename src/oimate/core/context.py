@@ -144,12 +144,20 @@ def build_runtime_context(
     workspace: Path,
     *,
     scratch_dir: Path | None = None,
+    scheduled_job: str | None = None,
 ) -> str:
-    """生成本轮的当前时间、工作目录及临时目录信息，随 UserMessageEvent 一起固化进日志"""
+    """生成本轮的当前时间、工作目录、临时目录及可选定时任务标识，随 UserMessageEvent 固化"""
     now = datetime.now(UTC).isoformat(timespec="seconds").replace("+00:00", "Z")
     lines = [f"time_utc: {now}", f"workspace: {workspace}"]
     if scratch_dir is not None:
         lines.append(f"scratch_dir: {scratch_dir}")
+    if scheduled_job is not None:
+        lines.append(
+            f"execution_mode: scheduled (job={scheduled_job}, unattended; "
+            "no human is available for interactive replies or approvals — "
+            "complete the task directly, return a concise final result, and "
+            "report any permission denials objectively without retrying in a loop)"
+        )
     body = "\n".join(lines)
     return f"<runtime_context>\n{body}\n</runtime_context>"
 

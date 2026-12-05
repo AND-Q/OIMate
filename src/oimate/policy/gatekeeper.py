@@ -64,6 +64,18 @@ DEFAULT_DENY_SHELL_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
 _ALWAYS_CONFIRM_TOOLS: frozenset[str] = frozenset({"memory", "save_skill"})
 
 
+def _is_readonly_cron_manage(tool_name: str, arguments: dict[str, Any]) -> bool:
+    """判断 cron_manage 调用是否属于只读列表查询（action='list'）"""
+    return tool_name == "cron_manage" and arguments.get("action") == "list"
+
+
+def _requires_always_confirm(tool_name: str, arguments: dict[str, Any]) -> bool:
+    """判断本次工具调用是否必须经人工确认（无人值守时直接安全拒绝）"""
+    if tool_name in _ALWAYS_CONFIRM_TOOLS:
+        return True
+    return tool_name == "cron_manage" and not _is_readonly_cron_manage(tool_name, arguments)
+
+
 class Gatekeeper:
     """按硬规则与当前审批模式（auto / manual）判定工具调用是否放行"""
 
@@ -179,8 +191,14 @@ class Gatekeeper:
                     return ApprovalDecision(decision="deny", reason=blocked, scope="rule")
 
         # 3. 非强制确认工具：命中配置白名单，或属于只读/联网读取工具，直接自动放行
-        always_confirm = tool.name in _ALWAYS_CONFIRM_TOOLS
+        always_confirm = _requires_always_confirm(tool.name, arguments)
         if not always_confirm:
+            if _is_readonly_cron_manage(tool.name, arguments):
+                return ApprovalDecision(
+                    decision="allow",
+                    reason="Read-only cron_manage list action allowed by default.",
+                    scope="rule",
+                )
             if tool.name in self._policy.allow_tools:
                 return ApprovalDecision(
                     decision="allow",
@@ -199,7 +217,7 @@ class Gatekeeper:
                     scope="rule",
                 )
 
-        # 4. 强制人工确认工具（memory / save_skill）：无论 auto 或 manual，均由用户亲自确认
+        # 4. 强制人工确认工具（memory / save_skill / cron_manage 写操作）：始终由用户亲自确认
         if always_confirm:
             return await self._ask_human(
                 call_id=call_id,

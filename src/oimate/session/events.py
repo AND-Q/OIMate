@@ -48,6 +48,8 @@ class SessionStartEvent(_BaseEvent):
     parent_session_id: str | None = None
     parent_call_id: str | None = None
     subagent_label: str | None = None
+    # 定时任务来源追溯字段：触发该定时会话的任务名称
+    scheduled_job: str | None = None
     tool_names: list[str] = Field(default_factory=list)
     # 会话启动时已加载并冻结的规则文件路径列表，供恢复与回放展示
     rule_files: list[str] = Field(default_factory=list)

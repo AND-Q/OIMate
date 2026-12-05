@@ -107,6 +107,10 @@ class Config(BaseModel):
     def skills_dir(self) -> Path:
         return self.oimate_home / "skills"
 
+    @property
+    def cron_dir(self) -> Path:
+        return self.oimate_home / "cron"
+
     def resolve_api_key(self) -> str:
         """按配置中的变量名从环境变量读取 API Key"""
         key = os.environ.get(self.api_key_env, "").strip()

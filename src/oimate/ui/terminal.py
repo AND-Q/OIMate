@@ -50,6 +50,7 @@ from oimate.tools.mcp import MCP_TOOL_PREFIX, parse_mcp_server_name
 from oimate.ui.markdown_stream import MarkdownStreamRenderer
 
 if TYPE_CHECKING:
+    from oimate.core.cron import CronJobConfig, CronRunRecord
     from oimate.eval import EvalSuiteReport
 
 
@@ -89,6 +90,8 @@ def render_sessions_list(
     for summary in visible:
         if show_kind:
             detail_parts: list[str] = []
+            if summary.scheduled_job:
+                detail_parts.append(f"job={summary.scheduled_job}")
             if summary.parent_session_id:
                 detail_parts.append(f"parent={summary.parent_session_id}")
             if summary.subagent_label:
@@ -117,6 +120,154 @@ def render_sessions_list(
     console.print(
         "[dim]Resume: oimate resume <session_id>  |  Trace: oimate trace <session_id>[/dim]"
     )
+
+
+def _cron_status_markup(status: str) -> str:
+    """将定时任务运行状态渲染为带语义颜色的 Rich 标签"""
+    styles = {
+        "ok": "green",
+        "running": "cyan",
+        "skipped": "yellow",
+        "timeout": "red",
+        "error": "red",
+    }
+    style = styles.get(status, "white")
+    return f"[{style}]{escape_markup(status)}[/{style}]"
+
+
+def render_cron_jobs(
+    console: Console,
+    jobs: Sequence[CronJobConfig],
+    latest_runs: Mapping[str, CronRunRecord],
+    *,
+    jobs_path: Path,
+    now: datetime | None = None,
+) -> None:
+    """以简洁表格展示已配置的定时任务、下次触发时间与最近执行状态"""
+    if not jobs:
+        console.print(
+            f"[dim]No cron jobs configured in {escape_markup(str(jobs_path))}.[/dim]\n"
+            "[dim]Add a \\[jobs.<name>] entry with schedule, workspace, "
+            "and prompt to get started.[/dim]"
+        )
+        return
+
+    ref_now = now if now is not None else datetime.now().astimezone()
+    table = Table(show_header=True, header_style="bold")
+    table.add_column("Job", style="cyan", no_wrap=True)
+    table.add_column("Enabled", no_wrap=True)
+    table.add_column("Schedule", no_wrap=True)
+    table.add_column("Next Run", no_wrap=True)
+    table.add_column("Approval", no_wrap=True)
+    table.add_column("Workspace")
+    table.add_column("Last Status", no_wrap=True)
+
+    for job in jobs:
+        enabled_text = "[green]yes[/green]" if job.enabled else "[dim]no[/dim]"
+        if job.enabled:
+            next_dt = job.parsed_schedule().next_after(ref_now)
+            next_text = next_dt.strftime("%Y-%m-%d %H:%M") if next_dt is not None else "-"
+        else:
+            next_text = "-"
+        last = latest_runs.get(job.name)
+        if last is not None:
+            last_time = _format_local_timestamp(last.started_at)
+            last_text = (
+                f"{_cron_status_markup(last.status)} [dim]({escape_markup(last_time)})[/dim]"
+            )
+        else:
+            last_text = "[dim]never[/dim]"
+        table.add_row(
+            escape_markup(job.name),
+            enabled_text,
+            escape_markup(job.schedule),
+            escape_markup(next_text),
+            escape_markup(job.approval_mode),
+            escape_markup(str(job.resolved_workspace())),
+            last_text,
+        )
+
+    console.print(table)
+    console.print(
+        "[dim]Run now: oimate cron run <name>  |  History: oimate cron status [name]  |  "
+        "Daemon: oimate cron start[/dim]"
+    )
+
+
+def render_cron_status(
+    console: Console,
+    runs: Sequence[CronRunRecord],
+    *,
+    job_name: str | None = None,
+    limit: int = 20,
+) -> None:
+    """渲染定时任务近期触发流水表，便于快速查看状态、结果摘要与对应会话 ID"""
+    if not runs:
+        if job_name:
+            console.print(
+                f"[dim]No cron run records found for job '{escape_markup(job_name)}'.[/dim]"
+            )
+        else:
+            console.print("[dim]No cron run records found yet.[/dim]")
+        return
+
+    visible = list(runs[:limit]) if limit > 0 else list(runs)
+    table = Table(show_header=True, header_style="bold")
+    table.add_column("Started", no_wrap=True)
+    table.add_column("Job", style="cyan", no_wrap=True)
+    table.add_column("Trigger", no_wrap=True)
+    table.add_column("Status", no_wrap=True)
+    table.add_column("Steps", justify="right", no_wrap=True)
+    table.add_column("Duration", justify="right", no_wrap=True)
+    table.add_column("Session ID", style="cyan", no_wrap=True)
+    table.add_column("Summary")
+
+    for rec in visible:
+        table.add_row(
+            escape_markup(_format_local_timestamp(rec.started_at)),
+            escape_markup(rec.job_name),
+            escape_markup(rec.trigger),
+            _cron_status_markup(rec.status),
+            str(rec.steps),
+            f"{rec.duration_s:.1f}s",
+            escape_markup(rec.session_id or "-"),
+            escape_markup(_single_line_preview(rec.summary, max_chars=120) if rec.summary else "-"),
+        )
+
+    console.print(table)
+    if len(visible) < len(runs):
+        console.print(
+            f"[dim]Showing {len(visible)} of {len(runs)} run(s) "
+            "(use --limit 0 to show all).[/dim]"
+        )
+    console.print(
+        "[dim]Trace: oimate trace <session_id>  |  Resume: oimate resume <session_id>[/dim]"
+    )
+
+
+def render_cron_run_result(console: Console, record: CronRunRecord) -> None:
+    """打印单次定时任务手动或巡检执行结束后的摘要卡片"""
+    lines = [
+        f"Job:      [cyan]{escape_markup(record.job_name)}[/cyan] "
+        f"({escape_markup(record.trigger)})",
+        f"Status:   {_cron_status_markup(record.status)}  "
+        f"[dim]({record.steps} steps, {record.duration_s:.1f}s)[/dim]",
+    ]
+    if record.session_id:
+        lines.append(f"Session:  [cyan]{escape_markup(record.session_id)}[/cyan]")
+    if record.usage is not None:
+        lines.append(f"Usage:    [dim]{escape_markup(_format_usage(record.usage))}[/dim]")
+    if record.summary:
+        lines.append(f"Summary:  {escape_markup(record.summary)}")
+    if record.session_id:
+        lines.append(f"Trace:    [dim]oimate trace {escape_markup(record.session_id)}[/dim]")
+    if record.status == "ok":
+        border = "green"
+    elif record.status == "skipped":
+        border = "yellow"
+    else:
+        border = "red"
+    console.print(Panel("\n".join(lines), title="Cron Run Result", border_style=border))
 
 
 def _format_local_time_only(raw_iso: str) -> str:
@@ -154,6 +305,8 @@ def render_session_trace(console: Console, events: list[SessionEvent]) -> None:
     extra_header_lines: list[str] = []
     if start.session_kind != "interactive":
         extra_header_lines.append(f"Kind:      {escape_markup(start.session_kind)}")
+    if start.scheduled_job:
+        extra_header_lines.append(f"Job:       {escape_markup(start.scheduled_job)}")
     if start.subagent_label:
         extra_header_lines.append(f"Label:     {escape_markup(start.subagent_label)}")
     if start.parent_session_id:

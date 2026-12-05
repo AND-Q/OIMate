@@ -361,7 +361,7 @@
 
   ![会话存储多进程并发流程](images/session-concurrency-flow.png)
 
-## [ ] 26. 定时与事件触发
+## [x] 26. 定时与事件触发
 
 - **需求描述**：
   - 让 OIMate 能按计划主动执行任务（如每日简报、定时整理等）。
@@ -369,6 +369,17 @@
   - 支持配置周期任务，并指定工作区和指令；
   - 每次触发生成独立、可追溯的会话；无人值守时按策略自动放行或直接拒绝，不阻塞等待人工确认；
   - 可以查看最近的触发状态和执行结果。
+- **实现说明**：
+  - `config.py`、`session/events.py`、`session/store.py`、`core/context.py` & `core/loop.py`：`Config` 新增 `cron_dir`（`<oimate_home>/cron`）；`SessionStartEvent` 与 `SessionSummary` 新增可选 `scheduled_job` 追溯字段；`AgentLoop` 支持 `scheduled_job`，不改动静态 `DEFAULT_SYSTEM_PROMPT` 以保持 Prefix Cache 稳定，仅在 `<runtime_context>` 注入无人值守模式提示。
+  - `core/cron.py`（L2，零额外依赖、零 UI 依赖）：
+    - 纯标准库 5 段本机时区 Cron 解析器（支持 `*`、列表、区间、步长、英文缩写、星期 `0/7` 同义、`@hourly`/`@daily`/`@weekly`/`@monthly`、标准 Vixie 日/周并集语义及跨月/闰年 `next_after()`）；
+    - `load_cron_jobs()` 读取校验 `~/.oimate/cron/jobs.toml`（每次巡检热读取，语法异常仅告警跳过不崩守护进程）；新增 `create_cron_job` / `update_cron_job` / `set_cron_job_enabled` / `remove_cron_job`（持 `.locks/_jobs.lock`，纯标准库渲染 TOML 并经 `tomllib` 回读自检后 `fsync` + `os.replace` 原子写回）；
+    - 内置工具 `CronManageTool`（`name="cron_manage"`）支持对话中用自然语言 `list / create / update / pause / resume / remove` 定时任务（不开放 `model` 字段防模型提权，新建默认当前工作区与 `approval_mode="manual"`）；配合 `policy/gatekeeper.py` 实现分动作审批：`action="list"` 只读直接放行，所有写动作纳入强制人工确认（忽略 `allow_tools` 与 `auto` 审查，无人值守定时会话中永远 `ask_denied` 天然防套娃，只读子代理不暴露该工具）；
+    - `CronStateStore` 通过 `.locks/_state.lock` + `fsync` + `os.replace` 原子读写 `~/.oimate/cron/state.json`，记录每任务分钟槽去重（错过时间不补跑）及最近 200 条执行记录（开工前先写 `running` 防中断丢账，结束后原地更新为 `ok`/`error`/`timeout`/`skipped`）；
+    - `CronRunner` 复用 `#25` 的 `FileLock` 实现守护进程单实例锁 `_daemon.lock` 与单任务防重入锁 `job-<name>.lock`（重叠触发秒记 `skipped`），无人值守 `Gatekeeper(approval_callback=None)` 默认最小权限 `approval_mode="manual"`（不继承全局 `allow_tools`，叠加全局 `deny_tools` 与危险命令硬拦截，`memory`/`save_skill`/`cron_manage` 写动作永拒；显式配 `approval_mode="auto"` 时由 `AutoReviewer` 审定低风险操作），支持按需 `use_mcp`（默认关闭）、默认步数 `min(15, config.max_steps)` 与 `asyncio.timeout(timeout_s=300)` 超时刹车（`AgentLoop` 自动成对补写 `cancelled` 工具结果）；`serve()` 采用分段精准睡眠（单段 ≤ 15s）加 `asyncio.Task` 派发防慢任务阻塞时钟。
+  - `cli.py` & `ui/terminal.py`：将 `CronManageTool` 注册进默认 Agent 工具集（共 15 个内置工具）；新增 `oimate cron {list,status,run,tick,start,pause,resume,remove}` 子命令与 Rich 表格/结果卡片（`list`/`status`/`pause`/`resume`/`remove` 纯本地无需 API Key，`start` 提前校验 API Key 并响应 `SIGINT`/`SIGTERM` 优雅退出）；`oimate trace` 顶部面板展示 `Kind: scheduled` 与 `Job: <name>`，`oimate sessions --all` 展示 `job=<name>`；无参 `oimate resume` 默认跳过 `scheduled` 只恢复最近交互会话，显式传入定时会话 ID 可接管继续对话。
+
+  ![定时与事件触发流程](images/cron-trigger-flow.png)
 
 ## [ ] 27. IM 通道接入
 
@@ -377,7 +388,8 @@
 - **需要做到**：
   - 聊天消息作为对话输入，回复和审批请求回传到聊天窗口；
   - 只响应白名单用户，其他消息直接忽略；
-  - 与本机 CLI 共享会话记录，可以互相查看历史。
+  - 与本机 CLI 共享会话记录，可以互相查看历史；
+  - 统一收口为单一常驻后台服务：将 `#26` 的 `CronRunner.serve()` 定时调度直接并入 IM 常驻服务（支持系统开机自启托管），让用户在聊天里新建定时任务后无需再单独维护 `oimate cron start`，并可将定时任务执行结果主动推送到聊天窗口。
 
 ## [ ] 28. 混合检索增强记忆
 
