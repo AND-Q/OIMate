@@ -396,14 +396,25 @@
 
   ![IM 通道与统一常驻后台服务流程](images/im-feishu-flow.png)
 
-## [ ] 28. 混合检索增强记忆
+## [x] 28. 纯文本笔记混合检索（`notes_search`）
 
 - **需求描述**：
-  - 历史会话和工作区笔记变多后，在保持纯文本可读的前提下提升检索准确率。
+  - 个人与工作区纯文本/Markdown 笔记变多后，在保持原文件纯文本可读的前提下提供高准确率按需召回（与 `#18 memory` 常驻摘要、`#23 session_search` 历史会话检索职责正交，不重复索引会话库）。
 - **需要做到**：
-  - 对历史会话和指定的笔记目录提供全文检索加可选向量检索的混合召回，排除子代理会话，定时任务的会话降权；
-  - 索引随时可以从原始文件和会话记录重建；
-  - 检索结果按需通过工具返回，不放进会话开始时的上下文。
+  - 对 `~/.oimate/notes/` 与配置的指定笔记目录提供按标题切块的全文检索（SQLite FTS5）加可选向量检索（OpenAI 兼容 `/v1/embeddings`）、RRF 融合与可选 API 精排（`/v1/rerank`），默认关闭向量与精排纯走 FTS5，启用后若接口异常直接显式报错；
+  - 独立派生索引库支持按文件变更增量同步，随时可从原始笔记文件全量重建，并提供离线检索评测命令（Recall@K / MRR / nDCG@K）；
+  - 检索结果仅通过只读工具 `notes_search` 按需返回（附精确文件路径与起止行号），不放进会话开始时的上下文。
+- **实现说明**：
+  - `providers/embeddings.py` & `providers/__init__.py`（L0，零新增依赖）：定义 `EmbeddingAdapter` / `RerankAdapter` 协议与基于 `httpx` 的 `OpenAICompatEmbeddingAdapter`（`/v1/embeddings`，通吃云端 API 与本地免 Key 的 Ollama）与 `OpenAICompatRerankAdapter`（`/v1/rerank`，兼容主流精排响应格式）；提供 L2 归一化、小端 `float32 BLOB` 编解码与 Python 3.12 内置 C 级 `math.sumprod` 余弦相似度计算。
+  - `config.py`：新增 `EmbeddingConfig`、`RerankConfig`、`RetrievalConfig` 及 `[retrieval]` / `[retrieval.embedding]` / `[retrieval.rerank]` 解析与 `OIMATE_EMBEDDING_*` / `OIMATE_RERANK_*` 环境变量覆盖；默认自动纳入存在时的 `~/.oimate/notes/` 并与 `note_dirs` 去重；新增 `Config.notes_dir`、`Config.index_dir` 与端点密钥解析方法（`api_key_env = ""` 显式允许本地免 Key）。
+  - `core/notes_index.py` & `core/subagent.py`（L2，零 UI 依赖）：
+    - 安全扫描 `.md`/`.markdown`/`.txt`（跳过隐藏目录、依赖目录、`>1MB`、二进制与越界软链）；`chunk_note_text()` 忽略代码块内假标题，按 Markdown 标题层级与段落切块（~900 字、长段 ~150 字重叠），保留精确 1-based 起止行号并拼接 `Title: 文件名 | Section: 标题` 上下文前缀；
+    - 独立派生库 `~/.oimate/index/notes_index.db`（WAL + `PRAGMA application_id` 校验 + `_notes_index.lock` 跨进程锁，网络 I/O 期间不持锁）：FTS5 通道按 `(mtime, size, sha256)` 增量更新并清理删改文件，向量通道校验模型指纹（`base_url|model|dims`）在换模型时仅清空重算向量不动 FTS5，聊天内单次限额补算（默认 64 块）防卡顿、CLI `rebuild` 全量补算；
+    - 三阶段检索漏斗（`?mode=ro` 只读查询）：阶段 1（SQLite FTS5 BM25 + AND→OR 放宽与可选 Dense 余弦召回各取 Top-50）→ 阶段 2（加权 RRF `k=10` 粗融合取 Top-20）→ 阶段 3（可选 `/v1/rerank` 精排并与 RRF 排名融合）→ 按文件去重聚合保留 1~2 条精简片段（≤280 字）；向量/精排启用后接口异常直接显式报错；
+    - 实现纯只读 `NotesSearchTool`（`name="notes_search"`, `risk_level="read"`）并加入 `SUBAGENT_ALLOWED_TOOLS`；内置 `compute_recall_at_k` / `compute_mrr` / `compute_ndcg_at_k` 与 `evaluate_notes_index()` 支持多模式离线对比评测。
+  - `cli.py` & `ui/terminal.py`（L3）：将 `NotesSearchTool` 注册进默认 Agent 工具集（共 16 个内置工具，`oimate chat` 仍无工具，`system_prompt` 与 `prefix_hash` 零侵入）；新增 `oimate index {status,rebuild,search,eval}` 运维与量化评测子命令及 Rich 表格/面板渲染。
+
+  ![纯文本笔记混合检索流程](images/notes-hybrid-search-flow.png)
 
 ---
 
@@ -646,11 +657,3 @@
 - **需要做到**：
   - 编辑器中的请求、审批和流式输出与终端体验一致；
   - 不改动核心运行时，权限确认、路径安全和轨迹记录完整保留。
-
----
-
-## 实测待优化小项（日常打磨）
-
-- [ ] **预建会话 `scratch` 目录**：`<runtime_context>` 告知的 `<OIMATE_HOME>/sessions/<session_id>/scratch` 在首次通过 `shell` 重定向写入时可能尚不存在（2026-12-06 飞书实测 Turn 21 `#198` 触发 `Directory nonexistent`），改为初始化会话时确保目录存在（详见 [2026-12-06-im-feishu-session.md](logs/2026-12-06-im-feishu-session.md)）。
-- [ ] **收紧 `auto` 模式对写盘/克隆类 `shell` 的审查边界**：在 `AutoReviewer` 提示词中明确对 `git clone`、大体积下载与修改工作区目录的写盘操作保守判定，按需升级人工确认。
-- [ ] **区分卡片页脚「本轮累加输入」与「当前上下文占用」**：优化 IM 卡片页脚及 `/usage` 文案，避免将多步累加的 `in=` 误读为当前上下文长度。

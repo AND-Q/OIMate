@@ -149,6 +149,99 @@ class ImConfig(BaseModel):
         return Path(self.workspace).expanduser().resolve()
 
 
+class EmbeddingConfig(BaseModel):
+    """可选向量检索模型配置，API Key 仅通过环境变量读取，设为空串表示本地免 Key 服务"""
+
+    enabled: bool = False
+    base_url: str = ""
+    model: str = "text-embedding-3-small"
+    api_key_env: str | None = None
+    dimensions: int = Field(default=0, ge=0, le=8192)
+    timeout_s: float = Field(default=15.0, gt=0.0, le=120.0)
+    batch_size: int = Field(default=32, ge=1, le=256)
+
+    @field_validator("base_url", "model")
+    @classmethod
+    def _strip_str(cls, value: str) -> str:
+        return value.strip()
+
+    @field_validator("api_key_env")
+    @classmethod
+    def _strip_optional_env(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        return value.strip()
+
+
+class RerankConfig(BaseModel):
+    """可选 API 精排模型配置，对接通用 /v1/rerank 协议，API Key 仅通过环境变量读取"""
+
+    enabled: bool = False
+    base_url: str = ""
+    model: str = "BAAI/bge-reranker-v2-m3"
+    api_key_env: str | None = None
+    top_n: int = Field(default=20, ge=1, le=100)
+    blend_weight: float = Field(default=0.6, ge=0.0, le=1.0)
+    timeout_s: float = Field(default=15.0, gt=0.0, le=120.0)
+
+    @field_validator("base_url", "model")
+    @classmethod
+    def _strip_str(cls, value: str) -> str:
+        return value.strip()
+
+    @field_validator("api_key_env")
+    @classmethod
+    def _strip_optional_env(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        return value.strip()
+
+
+class RetrievalConfig(BaseModel):
+    """纯文本笔记混合检索配置，包含笔记目录、RRF 融合权重及可选向量与精排子配置"""
+
+    note_dirs: list[str] = Field(default_factory=list)
+    include_default_notes_dir: bool = True
+    fts_weight: float = Field(default=0.5, ge=0.0, le=1.0)
+    vector_weight: float = Field(default=0.5, ge=0.0, le=1.0)
+    rrf_k: int = Field(default=10, ge=1, le=200)
+    min_vector_score: float = Field(default=0.25, ge=-1.0, le=1.0)
+    lazy_embed_limit: int = Field(default=64, ge=0, le=1000)
+    embedding: EmbeddingConfig = Field(default_factory=EmbeddingConfig)
+    rerank: RerankConfig = Field(default_factory=RerankConfig)
+
+    @field_validator("note_dirs")
+    @classmethod
+    def _clean_note_dirs(cls, values: list[str]) -> list[str]:
+        cleaned: list[str] = []
+        seen: set[str] = set()
+        for item in values:
+            text = item.strip()
+            if text and text not in seen:
+                seen.add(text)
+                cleaned.append(text)
+        return cleaned
+
+    def resolved_note_dirs(self, oimate_home: Path) -> list[Path]:
+        """解析并去重实际存在的笔记目录列表，默认包含存在时的 <oimate_home>/notes"""
+        candidates: list[Path] = []
+        if self.include_default_notes_dir:
+            default_dir = (oimate_home / "notes").expanduser().resolve()
+            if default_dir.is_dir():
+                candidates.append(default_dir)
+        for raw in self.note_dirs:
+            path = Path(raw).expanduser().resolve()
+            if path.is_dir():
+                candidates.append(path)
+        unique: list[Path] = []
+        seen: set[Path] = set()
+        for path in candidates:
+            if path not in seen:
+                seen.add(path)
+                unique.append(path)
+        return unique
+
+
 class Config(BaseModel):
     """OIMate 运行时配置，API Key 只从环境变量读取，不落盘保存"""
 
@@ -167,6 +260,7 @@ class Config(BaseModel):
     web_search: WebSearchConfig = Field(default_factory=WebSearchConfig)
     mcp_servers: dict[str, McpServerConfig] = Field(default_factory=dict)
     im: ImConfig = Field(default_factory=ImConfig)
+    retrieval: RetrievalConfig = Field(default_factory=RetrievalConfig)
 
     @field_validator("mcp_servers")
     @classmethod
@@ -206,6 +300,14 @@ class Config(BaseModel):
     def logs_dir(self) -> Path:
         return self.oimate_home / "logs"
 
+    @property
+    def notes_dir(self) -> Path:
+        return self.oimate_home / "notes"
+
+    @property
+    def index_dir(self) -> Path:
+        return self.oimate_home / "index"
+
     def resolve_api_key(self) -> str:
         """按配置中的变量名从环境变量读取 API Key"""
         key = os.environ.get(self.api_key_env, "").strip()
@@ -215,6 +317,48 @@ class Config(BaseModel):
                 f"Please export {self.api_key_env}=<your-key> before running OIMate."
             )
         return key
+
+    def resolve_embedding_endpoint(self) -> tuple[str, str, str]:
+        """解析向量服务接入点，返回 (base_url, model, api_key)；api_key_env='' 允许免 Key"""
+        emb = self.retrieval.embedding
+        base_url = emb.base_url or self.base_url
+        model = emb.model
+        if not model:
+            raise RuntimeError("Embedding model is not configured in [retrieval.embedding].model.")
+        env_name = self.api_key_env if emb.api_key_env is None else emb.api_key_env
+        if not env_name:
+            return base_url, model, ""
+        key = os.environ.get(env_name, "").strip()
+        if not key:
+            raise RuntimeError(
+                f"Embedding API key not found in environment variable '{env_name}'. "
+                f"Please export {env_name}=<your-key> or set api_key_env = \"\" for local servers."
+            )
+        return base_url, model, key
+
+    def resolve_rerank_endpoint(self) -> tuple[str, str, str]:
+        """解析精排服务接入点，返回 (base_url, model, api_key)；api_key_env='' 允许免 Key"""
+        rr = self.retrieval.rerank
+        emb = self.retrieval.embedding
+        base_url = rr.base_url or emb.base_url or self.base_url
+        model = rr.model
+        if not model:
+            raise RuntimeError("Rerank model is not configured in [retrieval.rerank].model.")
+        if rr.api_key_env is not None:
+            env_name = rr.api_key_env
+        elif emb.api_key_env is not None:
+            env_name = emb.api_key_env
+        else:
+            env_name = self.api_key_env
+        if not env_name:
+            return base_url, model, ""
+        key = os.environ.get(env_name, "").strip()
+        if not key:
+            raise RuntimeError(
+                f"Rerank API key not found in environment variable '{env_name}'. "
+                f"Please export {env_name}=<your-key> or set api_key_env = \"\" for local servers."
+            )
+        return base_url, model, key
 
 
 def resolve_oimate_home() -> Path:
@@ -274,6 +418,9 @@ def load_config(
         im_tbl = raw_toml.get("im")
         if isinstance(im_tbl, dict):
             data["im"] = im_tbl
+        retrieval_tbl = raw_toml.get("retrieval")
+        if isinstance(retrieval_tbl, dict):
+            data["retrieval"] = retrieval_tbl
         for k in (
             "base_url",
             "model",
@@ -341,6 +488,59 @@ def load_config(
     if im_changed:
         im_dict["feishu"] = feishu_dict
         data["im"] = im_dict
+
+    # 允许通过环境变量覆盖向量与精排配置，便于离线测试与临时切换服务商
+    ret_raw = data.get("retrieval")
+    ret_dict = dict(ret_raw) if isinstance(ret_raw, dict) else {}
+    emb_raw = ret_dict.get("embedding")
+    emb_dict = dict(emb_raw) if isinstance(emb_raw, dict) else {}
+    rr_raw = ret_dict.get("rerank")
+    rr_dict = dict(rr_raw) if isinstance(rr_raw, dict) else {}
+    ret_changed = False
+    if (raw_flag := os.environ.get("OIMATE_EMBEDDING_ENABLED", "").strip().lower()) in (
+        "1",
+        "true",
+        "yes",
+        "on",
+    ):
+        emb_dict["enabled"] = True
+        ret_changed = True
+    elif raw_flag in ("0", "false", "no", "off"):
+        emb_dict["enabled"] = False
+        ret_changed = True
+    if env_emb_url := os.environ.get("OIMATE_EMBEDDING_BASE_URL", "").strip():
+        emb_dict["base_url"] = env_emb_url
+        ret_changed = True
+    if env_emb_model := os.environ.get("OIMATE_EMBEDDING_MODEL", "").strip():
+        emb_dict["model"] = env_emb_model
+        ret_changed = True
+    if "OIMATE_EMBEDDING_API_KEY_ENV" in os.environ:
+        emb_dict["api_key_env"] = os.environ["OIMATE_EMBEDDING_API_KEY_ENV"].strip()
+        ret_changed = True
+    if (raw_rr_flag := os.environ.get("OIMATE_RERANK_ENABLED", "").strip().lower()) in (
+        "1",
+        "true",
+        "yes",
+        "on",
+    ):
+        rr_dict["enabled"] = True
+        ret_changed = True
+    elif raw_rr_flag in ("0", "false", "no", "off"):
+        rr_dict["enabled"] = False
+        ret_changed = True
+    if env_rr_url := os.environ.get("OIMATE_RERANK_BASE_URL", "").strip():
+        rr_dict["base_url"] = env_rr_url
+        ret_changed = True
+    if env_rr_model := os.environ.get("OIMATE_RERANK_MODEL", "").strip():
+        rr_dict["model"] = env_rr_model
+        ret_changed = True
+    if "OIMATE_RERANK_API_KEY_ENV" in os.environ:
+        rr_dict["api_key_env"] = os.environ["OIMATE_RERANK_API_KEY_ENV"].strip()
+        ret_changed = True
+    if ret_changed:
+        ret_dict["embedding"] = emb_dict
+        ret_dict["rerank"] = rr_dict
+        data["retrieval"] = ret_dict
 
     # CLI 命令行参数优先级最高
     if base_url_override:

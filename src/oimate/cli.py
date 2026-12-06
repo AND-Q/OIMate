@@ -26,6 +26,15 @@ from oimate.core.cron import (
     set_cron_job_enabled,
 )
 from oimate.core.loop import AgentLoop
+from oimate.core.notes_index import (
+    NotesHybridIndex,
+    NotesSearchTool,
+    RetrievalMode,
+    build_embedding_adapter,
+    build_rerank_adapter,
+    evaluate_notes_index,
+    load_eval_cases,
+)
 from oimate.core.subagent import SubagentTool
 from oimate.eval import (
     EvalRunResult,
@@ -67,6 +76,9 @@ from oimate.ui.terminal import (
     render_cron_run_result,
     render_cron_status,
     render_eval_report,
+    render_notes_eval_report,
+    render_notes_index_status,
+    render_notes_search_results,
     render_session_trace,
     render_sessions_list,
 )
@@ -99,6 +111,7 @@ def build_default_registry(config: Config | None = None) -> ToolRegistry:
             memory_tool,
             LoadSkillTool(skills_dir=skills_dir),
             SaveSkillTool(skills_dir=skills_dir),
+            NotesSearchTool(config=effective_config),
             SessionSearchTool(sessions_dir=sessions_dir),
             SubagentTool(config=effective_config),
             TodoWriteTool(),
@@ -475,6 +488,70 @@ def build_parser() -> argparse.ArgumentParser:
     service_sub.add_parser("uninstall", help="Stop and remove the installed OS auto-start service.")
     service_sub.add_parser("status", help="Show whether the OS auto-start service is active.")
 
+    index_p = sub.add_parser(
+        "index",
+        help="Manage, search, and evaluate the local plain-text notes hybrid index.",
+    )
+    index_sub = index_p.add_subparsers(dest="index_action")
+    index_sub.add_parser("status", help="Show notes index statistics and configured directories.")
+    index_rebuild_p = index_sub.add_parser(
+        "rebuild",
+        help="Rebuild the notes index from scratch (re-scans all configured note_dirs).",
+    )
+    index_rebuild_p.add_argument(
+        "--no-embed",
+        action="store_true",
+        default=False,
+        help="Rebuild FTS5 index only and skip vector embedding even if enabled in config.",
+    )
+    index_search_p = index_sub.add_parser(
+        "search",
+        help="Search indexed notes directly from the terminal.",
+    )
+    index_search_p.add_argument("query", help="Search query text.")
+    index_search_p.add_argument(
+        "--limit",
+        type=int,
+        default=5,
+        metavar="N",
+        help="Maximum number of matching note files to return (default: 5, max: 10).",
+    )
+    index_search_p.add_argument(
+        "--path",
+        dest="path_prefix",
+        default=None,
+        metavar="PREFIX",
+        help="Optional directory prefix or filename substring filter.",
+    )
+    index_search_p.add_argument(
+        "--mode",
+        choices=("auto", "fts", "vector", "hybrid", "hybrid+rerank"),
+        default="auto",
+        help="Retrieval mode override (default: auto based on config).",
+    )
+    index_eval_p = index_sub.add_parser(
+        "eval",
+        help="Evaluate retrieval metrics (Hit@K, Recall@K, MRR, nDCG@K) on a JSON dataset.",
+    )
+    index_eval_p.add_argument(
+        "dataset",
+        type=Path,
+        help="Path to JSON array of {query, expected: [...], path_prefix?} evaluation cases.",
+    )
+    index_eval_p.add_argument(
+        "--k",
+        type=int,
+        default=5,
+        metavar="K",
+        help="Cutoff K for Hit@K / Recall@K / MRR@K / nDCG@K (default: 5, max: 10).",
+    )
+    index_eval_p.add_argument(
+        "--modes",
+        default=None,
+        metavar="LIST",
+        help="Comma-separated modes to compare (e.g. fts,vector,hybrid,hybrid+rerank).",
+    )
+
     return parser
 
 
@@ -507,6 +584,13 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
             parser.error("--limit must be >= 0")
     if args.command == "service" and not args.service_action:
         parser.error("service requires an action: install, uninstall, or status")
+    if args.command == "index":
+        if not args.index_action:
+            parser.error("index requires an action: status, rebuild, search, or eval")
+        if args.index_action == "search" and args.limit < 1:
+            parser.error("--limit must be >= 1")
+        if args.index_action == "eval" and args.k < 1:
+            parser.error("--k must be >= 1")
     if args.command == "eval":
         if args.runs < 1:
             parser.error("--runs must be >= 1")
@@ -844,6 +928,85 @@ def _run_service_command(args: argparse.Namespace, console: Console) -> int:
     raise ValueError(f"Unsupported service action: {action}")
 
 
+async def _run_index_command(args: argparse.Namespace, console: Console) -> int:
+    """执行 oimate index {status,rebuild,search,eval} 笔记索引运维与评测命令"""
+    config = load_config()
+    index = NotesHybridIndex(config)
+    action = args.index_action
+
+    if action == "status":
+        render_notes_index_status(console, index.status())
+        return 0
+
+    if action == "rebuild":
+        embedder = None if args.no_embed else build_embedding_adapter(config)
+        stats = await index.rebuild(embedder=embedder)
+        vec_note = (
+            f", {stats.embedded_total} vector(s)"
+            if embedder is not None
+            else " (FTS5 only)"
+        )
+        console.print(
+            f"Rebuilt notes index: {stats.total_files} file(s), "
+            f"{stats.total_chunks} chunk(s){vec_note} ({stats.duration_ms} ms)."
+        )
+        return 0
+
+    if action == "search":
+        mode: RetrievalMode = args.mode
+        embedder = None if mode == "fts" else build_embedding_adapter(config)
+        reranker = (
+            build_rerank_adapter(config)
+            if mode in ("auto", "hybrid+rerank")
+            else None
+        )
+        response = await index.search(
+            args.query,
+            limit=args.limit,
+            path_prefix=args.path_prefix,
+            mode=mode,
+            embedder=embedder,
+            reranker=reranker,
+        )
+        render_notes_search_results(console, response, args.query)
+        return 0
+
+    if action == "eval":
+        cases = load_eval_cases(args.dataset)
+        embedder = build_embedding_adapter(config)
+        reranker = build_rerank_adapter(config)
+        if args.modes is not None:
+            valid_modes = {"auto", "fts", "vector", "hybrid", "hybrid+rerank"}
+            modes: list[RetrievalMode] = []
+            for part in args.modes.split(","):
+                cleaned = part.strip()
+                if not cleaned:
+                    continue
+                if cleaned not in valid_modes:
+                    raise ValueError(f"Unsupported evaluation mode: {cleaned!r}")
+                modes.append(cleaned)  # type: ignore[arg-type]
+            if not modes:
+                raise ValueError("--modes must specify at least one mode.")
+        else:
+            modes = ["fts"]
+            if embedder is not None:
+                modes.extend(["vector", "hybrid"])
+                if reranker is not None:
+                    modes.append("hybrid+rerank")
+        summaries = await evaluate_notes_index(
+            index,
+            cases,
+            modes=modes,
+            k=args.k,
+            embedder=embedder,
+            reranker=reranker,
+        )
+        render_notes_eval_report(console, summaries)
+        return 0
+
+    raise ValueError(f"Unsupported index action: {action}")
+
+
 async def _run_async(args: argparse.Namespace) -> int:
     """按子命令新建、恢复或列举会话，返回进程退出码"""
     console = Console()
@@ -936,6 +1099,9 @@ async def _run_async(args: argparse.Namespace) -> int:
 
     if args.command == "service":
         return _run_service_command(args, console)
+
+    if args.command == "index":
+        return await _run_index_command(args, console)
 
     ui = TerminalUI(console=console)
     config = load_config(

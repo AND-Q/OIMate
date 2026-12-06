@@ -31,6 +31,7 @@ SUBAGENT_ALLOWED_TOOLS: frozenset[str] = frozenset(
         "glob",
         "grep",
         "load_skill",
+        "notes_search",
         "session_search",
         "web_fetch",
         "web_search",

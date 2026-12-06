@@ -51,6 +51,7 @@ from oimate.ui.markdown_stream import MarkdownStreamRenderer
 
 if TYPE_CHECKING:
     from oimate.core.cron import CronJobConfig, CronRunRecord
+    from oimate.core.notes_index import ModeEvalSummary, NotesIndexStatus, NotesSearchResponse
     from oimate.eval import EvalSuiteReport
 
 
@@ -609,6 +610,103 @@ def render_eval_report(console: Console, report: EvalSuiteReport) -> None:
             "[dim]Tip: re-run failed tasks with --keep-failed "
             "to preserve workspace and trace.[/dim]"
         )
+
+
+def render_notes_index_status(console: Console, status: NotesIndexStatus) -> None:
+    """以清晰面板渲染笔记混合索引库的覆盖率与配置状态"""
+    dirs_text = "\n".join(f"  • {escape_markup(d)}" for d in status.note_dirs) or "  (none)"
+    coverage = (
+        f"{status.embedded_chunks:,} / {status.total_chunks:,} "
+        f"({status.embedded_chunks / status.total_chunks * 100.0:.1f}%)"
+        if status.total_chunks > 0
+        else "0 / 0"
+    )
+    model_line = (
+        escape_markup(status.embedding_model_key) if status.embedding_model_key else "(none)"
+    )
+    body = (
+        f"[bold]Index DB:[/bold]   {escape_markup(str(status.index_db))} "
+        f"({'ready' if status.exists else 'not built yet'})\n"
+        f"[bold]Files:[/bold]      {status.total_files:,}\n"
+        f"[bold]Chunks:[/bold]     {status.total_chunks:,}\n"
+        f"[bold]Vectors:[/bold]    {coverage}\n"
+        f"[bold]Embedding:[/bold]  {'enabled' if status.embedding_enabled else 'disabled'} "
+        f"[dim](model_key={model_line})[/dim]\n"
+        f"[bold]Rerank:[/bold]     {'enabled' if status.rerank_enabled else 'disabled'}\n"
+        f"[bold]Note Dirs:[/bold]\n{dirs_text}"
+    )
+    console.print(Panel(body, title="Notes Hybrid Index", border_style="cyan"))
+
+
+def render_notes_search_results(
+    console: Console,
+    response: NotesSearchResponse,
+    query: str,
+) -> None:
+    """在终端友好展示笔记混合检索结果，含文件路径、行号范围与命中通道标签"""
+    if not response.hits:
+        console.print(
+            f"[dim]No matching notes found for {escape_markup(repr(query))} "
+            f"(mode={escape_markup(response.mode_used)}).[/dim]"
+        )
+        return
+    if response.relaxed_or:
+        console.print("[yellow]Note: No exact AND match; showing OR keyword matches.[/yellow]")
+    console.print(
+        f"[bold cyan]Found {len(response.hits)} note(s)[/bold cyan] "
+        f"for {escape_markup(repr(query))} [dim](mode={escape_markup(response.mode_used)})[/dim]"
+    )
+    for idx, hit in enumerate(response.hits, start=1):
+        badge = f"{hit.match_kind}+rerank" if hit.reranked else hit.match_kind
+        console.print(
+            f"\n[bold]{idx}.[/bold] [cyan]{escape_markup(hit.file_path)}[/cyan] "
+            f"[magenta]({escape_markup(badge)})[/magenta] "
+            f"[dim]score={hit.score:.4f}[/dim]"
+        )
+        for snip in hit.snippets:
+            heading_part = f" | {escape_markup(snip.heading)}" if snip.heading else ""
+            console.print(
+                f"   [dim][lines {snip.start_line}-{snip.end_line}{heading_part}][/dim] "
+                f"{escape_markup(snip.snippet)}"
+            )
+    if response.pending_embed > 0:
+        console.print(
+            f"\n[yellow]Note: {response.pending_embed} chunk(s) awaiting vectors; "
+            "run `oimate index rebuild` to finish embedding.[/yellow]"
+        )
+
+
+def render_notes_eval_report(
+    console: Console,
+    summaries: Sequence[ModeEvalSummary],
+) -> None:
+    """以 Rich 对比表渲染不同检索模式的 Hit@K、Recall@K、MRR、nDCG@K 与平均耗时"""
+    if not summaries:
+        console.print("[dim]No evaluation results.[/dim]")
+        return
+    k = summaries[0].k
+    cases = summaries[0].cases
+    table = Table(
+        title=f"Notes Retrieval Eval ({cases} cases, K={k})",
+        show_header=True,
+        header_style="bold",
+    )
+    table.add_column("Mode", style="cyan", no_wrap=True)
+    table.add_column(f"Hit@{k}", justify="right", no_wrap=True)
+    table.add_column(f"Recall@{k}", justify="right", no_wrap=True)
+    table.add_column(f"MRR@{k}", justify="right", no_wrap=True)
+    table.add_column(f"nDCG@{k}", justify="right", no_wrap=True)
+    table.add_column("Avg Latency", justify="right", no_wrap=True)
+    for item in summaries:
+        table.add_row(
+            escape_markup(item.mode),
+            f"{item.hit_rate * 100.0:.1f}%",
+            f"{item.recall_at_k * 100.0:.1f}%",
+            f"{item.mrr:.4f}",
+            f"{item.ndcg_at_k:.4f}",
+            f"{item.avg_latency_ms:.1f} ms",
+        )
+    console.print(table)
 
 
 def _format_usage(usage: TokenUsage) -> str:

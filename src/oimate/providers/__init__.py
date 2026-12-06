@@ -12,6 +12,13 @@ from oimate.providers.base import (
     ToolCall,
     ToolSpec,
 )
+from oimate.providers.embeddings import (
+    EmbeddingAdapter,
+    OpenAICompatEmbeddingAdapter,
+    OpenAICompatRerankAdapter,
+    RerankAdapter,
+    RerankItem,
+)
 from oimate.providers.openai_compat import (
     OpenAICompatAdapter,
     normalize_openai_usage,
@@ -19,11 +26,16 @@ from oimate.providers.openai_compat import (
 )
 
 __all__ = [
+    "EmbeddingAdapter",
     "Message",
     "ModelAdapter",
     "ModelResponse",
     "OpenAICompatAdapter",
+    "OpenAICompatEmbeddingAdapter",
+    "OpenAICompatRerankAdapter",
     "ReasoningDeltaChunk",
+    "RerankAdapter",
+    "RerankItem",
     "ResponseDoneChunk",
     "StreamChunk",
     "TextDeltaChunk",
