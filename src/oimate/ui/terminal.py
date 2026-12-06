@@ -661,7 +661,8 @@ def render_notes_search_results(
         console.print(
             f"\n[bold]{idx}.[/bold] [cyan]{escape_markup(hit.file_path)}[/cyan] "
             f"[magenta]({escape_markup(badge)})[/magenta] "
-            f"[dim]score={hit.score:.4f}[/dim]"
+            f"[dim]score={hit.score:.4f}[/dim]",
+            soft_wrap=True,
         )
         for snip in hit.snippets:
             heading_part = f" | {escape_markup(snip.heading)}" if snip.heading else ""
