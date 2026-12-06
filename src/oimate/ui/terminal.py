@@ -665,11 +665,9 @@ def render_notes_search_results(
             soft_wrap=True,
         )
         for snip in hit.snippets:
-            heading_part = f" | {escape_markup(snip.heading)}" if snip.heading else ""
-            console.print(
-                f"   [dim][lines {snip.start_line}-{snip.end_line}{heading_part}][/dim] "
-                f"{escape_markup(snip.snippet)}"
-            )
+            heading_part = f" | {snip.heading}" if snip.heading else ""
+            loc = escape_markup(f"[lines {snip.start_line}-{snip.end_line}{heading_part}]")
+            console.print(f"   [dim]{loc}[/dim] {escape_markup(snip.snippet)}")
     if response.pending_embed > 0:
         console.print(
             f"\n[yellow]Note: {response.pending_embed} chunk(s) awaiting vectors; "

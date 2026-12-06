@@ -303,6 +303,13 @@ def test_markdown_chunker_headings_code_fences_and_line_numbers() -> None:
     # 验证相邻滑窗块存在行号重叠
     assert retrieval_chunks[1].start_line <= retrieval_chunks[0].end_line
 
+    # 紧接子标题的孤立父标题行（# H1\n## H2\n正文）不单独生成空壳块，且保留完整标题路径
+    nested_chunks = chunk_note_text("# 飞书接入\n## 常见报错\n出现 21001 错误。\n")
+    assert len(nested_chunks) == 1
+    assert nested_chunks[0].heading == "飞书接入 > 常见报错"
+    assert nested_chunks[0].start_line == 2
+    assert nested_chunks[0].end_line == 3
+
 
 async def test_incremental_sync_skip_rules_and_rebuild(tmp_path: Path) -> None:
     """验证增量扫描、改删同步、隐藏目录/二进制/越界软链过滤与全量重建"""
@@ -549,4 +556,5 @@ async def test_offline_retrieval_eval_metrics_and_cli(
     assert "Rebuilt notes index:" in out
     assert "Notes Hybrid Index" in out
     assert "cache.md" in out
+    assert "[lines 1-2 | 缓存]" in out
     assert "Notes Retrieval Eval" in out

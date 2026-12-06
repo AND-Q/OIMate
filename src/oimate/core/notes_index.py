@@ -313,14 +313,20 @@ def chunk_note_text(
     fence_char = ""
     fence_len = 0
 
-    def _flush_section() -> None:
+    def _flush_section(*, skip_heading_only: bool = False) -> None:
         nonlocal current_lines
         trimmed = list(current_lines)
         while trimmed and not trimmed[0][1].strip():
             trimmed.pop(0)
         while trimmed and not trimmed[-1][1].strip():
             trimmed.pop()
-        if trimmed:
+        # 紧接子标题的孤立空标题行不单独成块（其标题已沉淀进子节的 heading 路径）
+        is_orphan_heading = (
+            skip_heading_only
+            and len(trimmed) == 1
+            and _HEADING_LINE_RE.match(trimmed[0][1]) is not None
+        )
+        if trimmed and not is_orphan_heading:
             sections.append((current_heading, trimmed))
         current_lines = []
 
@@ -342,7 +348,7 @@ def chunk_note_text(
         if not in_fence:
             heading_match = _HEADING_LINE_RE.match(line)
             if heading_match:
-                _flush_section()
+                _flush_section(skip_heading_only=True)
                 level = len(heading_match.group(1))
                 title = heading_match.group(2).strip()
                 while heading_stack and heading_stack[-1][0] >= level:
