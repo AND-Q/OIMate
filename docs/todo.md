@@ -396,11 +396,6 @@
 
   ![IM 通道与统一常驻后台服务流程](images/im-feishu-flow.png)
 
-> [!NOTE]
-> **开始 `#28` 前的收尾提醒（2026-12-06 飞书夜间实测）**：
-> - 先提醒用户从服务器取出昨晚手机飞书继续实测的对话/运行日志（如 `OIMATE_HOME=/tmp/oimate-im-test uv run oimate sessions --all` / `oimate trace`）；
-> - 确认归档或验收完毕后，提醒清理服务器上的临时测试目录 `rm -rf /tmp/oimate-im-test`。
-
 ## [ ] 28. 混合检索增强记忆
 
 - **需求描述**：
@@ -651,3 +646,11 @@
 - **需要做到**：
   - 编辑器中的请求、审批和流式输出与终端体验一致；
   - 不改动核心运行时，权限确认、路径安全和轨迹记录完整保留。
+
+---
+
+## 实测待优化小项（日常打磨）
+
+- [ ] **预建会话 `scratch` 目录**：`<runtime_context>` 告知的 `<OIMATE_HOME>/sessions/<session_id>/scratch` 在首次通过 `shell` 重定向写入时可能尚不存在（2026-12-06 飞书实测 Turn 21 `#198` 触发 `Directory nonexistent`），改为初始化会话时确保目录存在（详见 [2026-12-06-im-feishu-session.md](logs/2026-12-06-im-feishu-session.md)）。
+- [ ] **收紧 `auto` 模式对写盘/克隆类 `shell` 的审查边界**：在 `AutoReviewer` 提示词中明确对 `git clone`、大体积下载与修改工作区目录的写盘操作保守判定，按需升级人工确认。
+- [ ] **区分卡片页脚「本轮累加输入」与「当前上下文占用」**：优化 IM 卡片页脚及 `/usage` 文案，避免将多步累加的 `in=` 误读为当前上下文长度。
