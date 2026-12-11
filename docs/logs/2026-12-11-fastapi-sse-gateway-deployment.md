@@ -3,7 +3,7 @@
 - **主机**：`<HOST>`（华为云新加坡 Flexus L 实例，Ubuntu 24.04.4 LTS，2C 2G）
 - **公网入口**：`https://<API_DOMAIN>`（Nginx 1.24 + Let's Encrypt 自动 HTTPS + HTTP/2，免 ICP 备案）
 - **模型**：`deepseek-v4.1-flash-1017`
-- **代码版本**：`8abcd19`（新增基于 FastAPI 的远程 SSE 网关并集成至统一常驻后台 `oimate serve`）
+- **代码版本**：`8abcd19` → `65c0b89`（新增基于 FastAPI 的远程 SSE 网关并集成至统一常驻后台 `oimate serve`，补充 `POST /v1/sessions/{id}/compact` 手动压缩接口）
 - **实测会话 ID**：`20261211-144105-09b9c4`（`mode=agent`，`channel=oi`，16 个内置工具）
 - **脱敏说明**：日志中的主机名、公网 IP、域名、邮箱、模型接口地址与 Bearer Token 已分别替换为 `<HOST>`、`<SERVER_IP>`、`<API_DOMAIN>`、`<EMAIL>`、`<MODEL_BASE_URL>` 与 `<OIMATE_API_TOKEN>`
 
@@ -252,6 +252,40 @@ data: {"steps":2,"stop_reason":"stop","usage":{"uncached_input_tokens":7394,"cac
 - **开启 BBR + HTTP/2 后**（`curl` 每次新建冷连接）：
   - 不丢包基准下降至：`DNS 2ms | TCP 129–136ms | TLS 278ms`；
   - 晚高峰（22:48 CST）国内宽带普通国际出口仍有偶发 1s / 2s 丢包重传；实际在 Mac OI 中由 `URLSession` 复用 HTTP/2 长连接后可避免每次新建连接重传。
+
+### 3. 补充 `/compact` 手动压缩接口与服务器热更新（`65c0b89`）
+
+在网关中补齐第 8 个端点 `POST /v1/sessions/{session_id}/compact`：
+- **安全与并发**：强制 Bearer 鉴权；同会话正有活跃 turn 时返回 `409 session_busy`，跨进程被 CLI / 飞书持锁时返回 `409 session_locked`，不存在返回 `404 session_not_found`；
+- **执行与返回**：按会话原始 `mode`（`agent` / `chat`）恢复 `AgentLoop` 并调用 `loop.compact(manual=True)`，刷新冻结静态前缀后落库 `CompactionEvent`，返回：
+  ```json
+  {
+    "session_id": "20261211-144105-09b9c4",
+    "status": "compacted | skipped | failed",
+    "tokens_before": 18200,
+    "tokens_after": 3100,
+    "reason": "",
+    "not_shorter": false,
+    "warnings": [],
+    "prefix_hash": "9a1b2c3d4e5f6789"
+  }
+  ```
+- **自动化验证**：本地新增 `test_manual_compact_endpoint_compacted_skipped_and_conflict`（覆盖 `404` / 短会话 `skipped` / 长对话 `compacted` / 锁冲突 `409`），全量 `uv run pytest -q` 升至 **230 passed**，`ruff check .` 零告警。
+- **服务器热更新记录**：
+  ```text
+  root@<HOST>:~/OIMate# cd ~/OIMate && git pull --ff-only && sudo systemctl restart oimate.service && uv run oimate service status
+  From https://github.com/AND-Q/OIMate
+     8abcd19..65c0b89  main       -> origin/main
+  Updating 8abcd19..65c0b89
+  Fast-forward
+   3 files changed, 476 insertions(+), 2 deletions(-)
+  Installed (/etc/systemd/system/oimate.service) — systemd state: active
+  ```
+- **公网验证命令**：
+  ```bash
+  curl -sS -X POST -H "Authorization: Bearer <OIMATE_API_TOKEN>" \
+    "https://<API_DOMAIN>/v1/sessions/20261211-144105-09b9c4/compact"; echo
+  ```
 
 ---
 
