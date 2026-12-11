@@ -18,7 +18,7 @@ from oimate.cli import build_default_registry, parse_args
 from oimate.config import ApiConfig, Config, PolicyConfig, load_config
 from oimate.im import DaemonConfigError, build_service_plan, run_unified_daemon
 from oimate.providers.base import TokenUsage, ToolCall
-from oimate.session.events import AssistantMessageEvent, ToolResultEvent
+from oimate.session.events import AssistantMessageEvent, CompactionEvent, ToolResultEvent
 from oimate.session.lock import FileLock
 from oimate.session.store import SessionStore
 from oimate.tools.base import ToolRegistry
@@ -537,6 +537,84 @@ async def test_session_external_lock_returns_409(tmp_path: Path) -> None:
             )
             assert r_locked.status_code == 409
             assert r_locked.json()["error"]["code"] == "session_locked"
+
+
+async def test_manual_compact_endpoint_compacted_skipped_and_conflict(tmp_path: Path) -> None:
+    """验证 /compact 支持跳过短会话、成功压缩长对话、404 未知会话与 409 锁冲突"""
+    long_reply = "A" * 900
+    summary_text = (
+        "## Goal\nTest manual API compaction.\n\n"
+        "## Completed\n- Replied to earlier turns.\n\n"
+        "## Key Files\n- none\n\n"
+        "## Next Steps\n- Continue conversation."
+    )
+    turns = [
+        MockTurn(
+            content=long_reply,
+            usage=TokenUsage(uncached_input_tokens=600, output_tokens=200),
+        ),
+        MockTurn(
+            content=long_reply,
+            usage=TokenUsage(uncached_input_tokens=1500, output_tokens=200),
+        ),
+        MockTurn(
+            content=long_reply,
+            usage=TokenUsage(uncached_input_tokens=2400, output_tokens=200),
+        ),
+        MockTurn(
+            content=summary_text,
+            usage=TokenUsage(uncached_input_tokens=3000, output_tokens=80),
+        ),
+    ]
+    runtime, cfg = _make_runtime(tmp_path, turns)
+    app = create_api_app(runtime)
+    transport = httpx.ASGITransport(app=app)
+
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+        # 1. 不存在的会话返回 404
+        r_missing = await client.post(
+            "/v1/sessions/nonexistent/compact",
+            headers=_auth_headers(),
+        )
+        assert r_missing.status_code == 404
+        assert r_missing.json()["error"]["code"] == "session_not_found"
+
+        # 2. 新建空会话立即压缩返回 skipped
+        sid = (
+            await client.post(
+                "/v1/sessions",
+                headers=_auth_headers(),
+                json={"mode": "chat", "channel": "oi"},
+            )
+        ).json()["session_id"]
+        r_skip = await client.post(f"/v1/sessions/{sid}/compact", headers=_auth_headers())
+        assert r_skip.status_code == 200
+        assert r_skip.json()["status"] == "skipped"
+
+        # 3. 聊满 3 轮较长对话后手动压缩成功并落库 CompactionEvent
+        for idx in range(3):
+            r_turn = await client.post(
+                f"/v1/sessions/{sid}/turns",
+                headers=_auth_headers(),
+                json={"message": f"Turn {idx + 1}: " + ("hello " * 80)},
+            )
+            assert r_turn.status_code == 200
+
+        # 外部持锁时返回 409
+        with SessionStore.open(cfg.sessions_dir, sid, lock=True, lock_owner="cli"):
+            r_locked = await client.post(f"/v1/sessions/{sid}/compact", headers=_auth_headers())
+            assert r_locked.status_code == 409
+            assert r_locked.json()["error"]["code"] == "session_locked"
+
+        r_ok = await client.post(f"/v1/sessions/{sid}/compact", headers=_auth_headers())
+        assert r_ok.status_code == 200
+        body = r_ok.json()
+        assert body["status"] == "compacted"
+        assert body["tokens_before"] > body["tokens_after"] > 0
+        assert body["prefix_hash"]
+
+        store = SessionStore.open(cfg.sessions_dir, sid, lock=False)
+        assert any(isinstance(ev, CompactionEvent) for ev in store.events)
 
 
 async def test_unified_daemon_api_preflight_lock_and_lifecycle(

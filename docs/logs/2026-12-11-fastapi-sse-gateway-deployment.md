@@ -268,6 +268,7 @@ data: {"steps":2,"stop_reason":"stop","usage":{"uncached_input_tokens":7394,"cac
 | `POST /v1/sessions/{id}/turns` | `{"message":"...","approval_mode":"auto"\|"manual"}` | `200` SSE 流（`turn_start` / `reasoning_delta` / `text_delta` / `tool_start` / `approval_required` / `tool_approval` / `tool_finish` / `compaction` / `turn_done` / `turn_cancelled` / `error` + `: ping` 保活）；并发占用返回 `409` |
 | `POST /v1/sessions/{id}/approvals/{approval_id}` | `{"approved":true\|false}` | `200` 唤醒挂起审批；不存在返回 `404`，已处理返回 `409` |
 | `POST /v1/sessions/{id}/cancel` | 无 | `200` 取消运行中轮次并由 L2 补写配对 `cancelled` `tool_result` |
+| `POST /v1/sessions/{id}/compact` | 无 | `200` 手动触发上下文压缩，返回 `status`（`compacted`/`skipped`/`failed`）与压缩前后 Token 数；锁冲突返回 `409` |
 
 ---
 

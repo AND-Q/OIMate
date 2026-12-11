@@ -453,6 +453,82 @@ class ApiRuntime:
             "turn_id": active.turn_id,
         }
 
+    async def compact_session(self, session_id: str) -> dict[str, Any]:
+        """手动触发指定会话的上下文压缩并返回压缩前后 Token 估算结果"""
+        existing = self._active_turns.get(session_id)
+        if existing is not None and not existing.task.done():
+            raise _ApiError(
+                409,
+                "session_busy",
+                f"Session '{session_id}' already has an active turn running.",
+            )
+
+        try:
+            store = SessionStore.open(
+                self.config.sessions_dir,
+                session_id,
+                lock=True,
+                lock_timeout=0.0,
+                lock_owner="api",
+            )
+        except FileNotFoundError as exc:
+            raise _ApiError(
+                404,
+                "session_not_found",
+                f"Session '{session_id}' was not found.",
+            ) from exc
+        except SessionLockError as exc:
+            raise _ApiError(409, "session_locked", str(exc)) from exc
+        except ValueError as exc:
+            raise _ApiError(500, "session_corrupted", str(exc)) from exc
+
+        try:
+            first = store.events[0]
+            assert isinstance(first, SessionStartEvent)
+            session_mode: SessionMode = "agent" if first.tool_names else "chat"
+            approval_mode = self._session_approval_modes.get(
+                session_id,
+                self.config.policy.approval_mode,
+            )
+            saved_ws = Path(first.workspace).expanduser()
+            effective_ws = saved_ws.resolve() if saved_ws.is_dir() else self.workspace
+            provider = self._provider_factory(self.config)
+            registry = self._build_registry(session_mode)
+            policy_cfg = PolicyConfig(
+                approval_mode=approval_mode,
+                allow_tools=list(self.config.policy.allow_tools),
+                deny_tools=list(self.config.policy.deny_tools),
+                deny_shell_patterns=list(self.config.policy.deny_shell_patterns),
+            )
+            gatekeeper = Gatekeeper(policy_cfg)
+            system_prompt = (
+                CHAT_SYSTEM_PROMPT if session_mode == "chat" else DEFAULT_SYSTEM_PROMPT
+            )
+            loop = AgentLoop(
+                provider=provider,
+                store=store,
+                registry=registry,
+                gatekeeper=gatekeeper,
+                workspace=effective_ws,
+                config=self.config,
+                system_prompt=system_prompt,
+                session_kind=first.session_kind,
+                channel=first.channel,
+            )
+            outcome = await loop.compact(manual=True)
+            return {
+                "session_id": session_id,
+                "status": outcome.status,
+                "tokens_before": outcome.tokens_before,
+                "tokens_after": outcome.tokens_after,
+                "reason": outcome.reason,
+                "not_shorter": outcome.not_shorter,
+                "warnings": list(outcome.warnings),
+                "prefix_hash": loop.active_prefix_hash(),
+            }
+        finally:
+            store.close()
+
     async def shutdown(self) -> None:
         """优雅关闭网关时取消所有活跃轮次并等待会话锁释放"""
         tasks = [active.task for active in self._active_turns.values() if not active.task.done()]
@@ -745,7 +821,7 @@ class _ApiError(Exception):
 
 
 def create_api_app(runtime: ApiRuntime, *, enable_docs: bool = False) -> FastAPI:
-    """构建带 Bearer Token 依赖注入鉴权与 7 个核心端点的 FastAPI 应用（默认关闭公网文档）"""
+    """构建带 Bearer Token 依赖注入鉴权与 8 个核心端点的 FastAPI 应用（默认关闭公网文档）"""
     app = FastAPI(
         title="OIMate API",
         docs_url="/docs" if enable_docs else None,
@@ -842,6 +918,10 @@ def create_api_app(runtime: ApiRuntime, *, enable_docs: bool = False) -> FastAPI
     @router.post("/sessions/{session_id}/cancel")
     async def cancel_turn_endpoint(session_id: str) -> JSONResponse:
         return JSONResponse(runtime.cancel_session_turn(session_id))
+
+    @router.post("/sessions/{session_id}/compact")
+    async def compact_session_endpoint(session_id: str) -> JSONResponse:
+        return JSONResponse(await runtime.compact_session(session_id))
 
     app.include_router(router)
     return app
