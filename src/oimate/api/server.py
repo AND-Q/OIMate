@@ -14,9 +14,10 @@ from pathlib import Path
 from typing import Any, Literal
 
 import uvicorn
-from fastapi import APIRouter, Body, Depends, FastAPI, Header, Query, Request, Response
+from fastapi import APIRouter, Body, Depends, FastAPI, Query, Request, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, StreamingResponse
+from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel, Field, field_validator
 
 from oimate.config import Config, PolicyConfig
@@ -43,6 +44,7 @@ from oimate.providers.base import ModelAdapter, TokenUsage
 from oimate.session.events import (
     AssistantMessageEvent,
     SessionEvent,
+    SessionKind,
     SessionStartEvent,
     ToolResultEvent,
     UserMessageEvent,
@@ -93,6 +95,142 @@ class ApprovalSubmitRequest(BaseModel):
     """提交工具调用人工审批结果的请求体"""
 
     approved: bool
+
+
+class ErrorDetail(BaseModel):
+    """统一错误响应的错误体详情"""
+
+    code: str
+    message: str
+
+
+class ErrorResponse(BaseModel):
+    """所有非 2xx 接口返回的统一错误结构"""
+
+    error: ErrorDetail
+
+
+class UsagePayload(BaseModel):
+    """归一化 Token 用量统计"""
+
+    uncached_input_tokens: int
+    cache_read_tokens: int
+    cache_write_tokens: int
+    output_tokens: int
+    prompt_tokens: int
+    cache_hit_rate: float
+
+
+class HealthResponse(BaseModel):
+    """健康检查响应"""
+
+    status: Literal["ok"]
+    model: str
+    workspace: str
+    approval_mode: ApprovalMode
+    tools_count: int
+
+
+class SessionSummaryItem(BaseModel):
+    """会话列表中的单条摘要"""
+
+    session_id: str
+    mode: SessionMode
+    channel: str | None
+    session_kind: SessionKind
+    workspace: str
+    model: str
+    created_at: str
+    updated_at: str
+    event_count: int
+    preview: str
+
+
+class SessionListResponse(BaseModel):
+    """会话列表响应"""
+
+    sessions: list[SessionSummaryItem]
+
+
+class SessionCreatedResponse(BaseModel):
+    """创建新会话成功后的响应"""
+
+    session_id: str
+    mode: SessionMode
+    channel: str | None
+    workspace: str
+    model: str
+    created_at: str
+    prefix_hash: str
+    approval_mode: ApprovalMode
+    tool_names: list[str]
+
+
+class TurnToolSummary(BaseModel):
+    """历史轮次中的单次工具调用摘要"""
+
+    call_id: str
+    tool_name: str
+    status: str
+    is_error: bool
+    duration_ms: int
+
+
+class TurnHistoryItem(BaseModel):
+    """会话详情中的单轮问答历史"""
+
+    sequence: int
+    created_at: str
+    user_message: str
+    assistant_message: str
+    tools: list[TurnToolSummary]
+
+
+class SessionDetailResponse(BaseModel):
+    """单个会话详情与历史轮次响应"""
+
+    session_id: str
+    mode: SessionMode
+    channel: str | None
+    session_kind: SessionKind
+    workspace: str
+    model: str
+    created_at: str
+    updated_at: str
+    prefix_hash: str
+    approval_mode: ApprovalMode
+    tool_names: list[str]
+    usage: UsagePayload
+    turns: list[TurnHistoryItem]
+
+
+class ApprovalSubmitResponse(BaseModel):
+    """提交审批决定后的响应"""
+
+    status: Literal["accepted"]
+    approval_id: str
+    approved: bool
+
+
+class CancelTurnResponse(BaseModel):
+    """主动取消当前轮次的响应"""
+
+    status: Literal["cancelling", "idle"]
+    session_id: str
+    turn_id: str | None = None
+
+
+class CompactSessionResponse(BaseModel):
+    """手动触发上下文压缩的响应"""
+
+    session_id: str
+    status: Literal["compacted", "skipped", "failed"]
+    tokens_before: int
+    tokens_after: int
+    reason: str
+    not_shorter: bool
+    warnings: list[str]
+    prefix_hash: str
 
 
 @dataclass
@@ -820,10 +958,15 @@ class _ApiError(Exception):
         self.message = message
 
 
+_bearer_scheme = HTTPBearer(auto_error=False)
+
+
 def create_api_app(runtime: ApiRuntime, *, enable_docs: bool = False) -> FastAPI:
     """构建带 Bearer Token 依赖注入鉴权与 8 个核心端点的 FastAPI 应用（默认关闭公网文档）"""
     app = FastAPI(
         title="OIMate API",
+        version="0.1.0",
+        description="OIMate 远程 Personal Agent HTTP + SSE 网关接口（所有 /v1/* 需 Bearer 鉴权）",
         docs_url="/docs" if enable_docs else None,
         redoc_url="/redoc" if enable_docs else None,
         openapi_url="/openapi.json" if enable_docs else None,
@@ -840,17 +983,38 @@ def create_api_app(runtime: ApiRuntime, *, enable_docs: bool = False) -> FastAPI
     ) -> JSONResponse:
         return _error_response(422, "validation_error", str(exc))
 
-    def _require_bearer(authorization: str | None = Header(default=None)) -> None:
-        if not runtime.verify_bearer(authorization):
+    def _require_bearer(
+        credentials: HTTPAuthorizationCredentials | None = Depends(_bearer_scheme),
+    ) -> None:
+        header = f"{credentials.scheme} {credentials.credentials}" if credentials else None
+        if not runtime.verify_bearer(header):
             raise _ApiError(401, "unauthorized", "Missing or invalid Bearer token.")
 
-    router = APIRouter(prefix="/v1", dependencies=[Depends(_require_bearer)])
+    common_errors: dict[int | str, dict[str, Any]] = {
+        401: {"model": ErrorResponse, "description": "Missing or invalid Bearer token"},
+        422: {"model": ErrorResponse, "description": "Request validation error"},
+    }
+    router = APIRouter(
+        prefix="/v1",
+        dependencies=[Depends(_require_bearer)],
+        responses=common_errors,
+    )
 
-    @router.get("/health")
+    @router.get(
+        "/health",
+        tags=["system"],
+        summary="Health check",
+        response_model=HealthResponse,
+    )
     async def health() -> JSONResponse:
         return JSONResponse(runtime.health_payload())
 
-    @router.get("/sessions")
+    @router.get(
+        "/sessions",
+        tags=["sessions"],
+        summary="List sessions",
+        response_model=SessionListResponse,
+    )
     async def list_sessions_endpoint(
         limit: int = Query(default=20, ge=1, le=100),
         channel: str | None = Query(default=None),
@@ -865,7 +1029,14 @@ def create_api_app(runtime: ApiRuntime, *, enable_docs: bool = False) -> FastAPI
             )
         )
 
-    @router.post("/sessions", status_code=201)
+    @router.post(
+        "/sessions",
+        status_code=201,
+        tags=["sessions"],
+        summary="Create a new session",
+        response_model=SessionCreatedResponse,
+        responses={409: {"model": ErrorResponse, "description": "Session lock conflict"}},
+    )
     async def create_session_endpoint(
         req: CreateSessionRequest | None = Body(default=None),
     ) -> JSONResponse:
@@ -876,7 +1047,16 @@ def create_api_app(runtime: ApiRuntime, *, enable_docs: bool = False) -> FastAPI
             raise _ApiError(409, "session_locked", str(exc)) from exc
         return JSONResponse(payload, status_code=201)
 
-    @router.get("/sessions/{session_id}")
+    @router.get(
+        "/sessions/{session_id}",
+        tags=["sessions"],
+        summary="Get session detail and turn history",
+        response_model=SessionDetailResponse,
+        responses={
+            404: {"model": ErrorResponse, "description": "Session not found"},
+            500: {"model": ErrorResponse, "description": "Corrupted session data"},
+        },
+    )
     async def get_session_endpoint(session_id: str) -> JSONResponse:
         try:
             payload = runtime.get_session_payload(session_id)
@@ -890,7 +1070,23 @@ def create_api_app(runtime: ApiRuntime, *, enable_docs: bool = False) -> FastAPI
             raise _ApiError(500, "session_corrupted", str(exc)) from exc
         return JSONResponse(payload)
 
-    @router.post("/sessions/{session_id}/turns")
+    @router.post(
+        "/sessions/{session_id}/turns",
+        tags=["turns"],
+        summary="Send a user message and stream SSE events",
+        responses={
+            200: {
+                "description": (
+                    "Server-Sent Events stream (turn_start, reasoning_delta, text_delta, "
+                    "tool_start, approval_required, tool_approval, tool_finish, compaction, "
+                    "turn_done, turn_cancelled, error; plus ': ping' keepalive comments)"
+                ),
+                "content": {"text/event-stream": {"schema": {"type": "string"}}},
+            },
+            404: {"model": ErrorResponse, "description": "Session not found"},
+            409: {"model": ErrorResponse, "description": "Session busy or externally locked"},
+        },
+    )
     async def run_turn_endpoint(
         session_id: str,
         req: RunTurnRequest,
@@ -902,7 +1098,16 @@ def create_api_app(runtime: ApiRuntime, *, enable_docs: bool = False) -> FastAPI
             request=request,
         )
 
-    @router.post("/sessions/{session_id}/approvals/{approval_id}")
+    @router.post(
+        "/sessions/{session_id}/approvals/{approval_id}",
+        tags=["approvals"],
+        summary="Approve or deny a pending tool call",
+        response_model=ApprovalSubmitResponse,
+        responses={
+            404: {"model": ErrorResponse, "description": "Pending approval not found"},
+            409: {"model": ErrorResponse, "description": "Approval already resolved"},
+        },
+    )
     async def submit_approval_endpoint(
         session_id: str,
         approval_id: str,
@@ -915,11 +1120,26 @@ def create_api_app(runtime: ApiRuntime, *, enable_docs: bool = False) -> FastAPI
         )
         return JSONResponse(payload, status_code=status_code)
 
-    @router.post("/sessions/{session_id}/cancel")
+    @router.post(
+        "/sessions/{session_id}/cancel",
+        tags=["turns"],
+        summary="Cancel the active turn for a session",
+        response_model=CancelTurnResponse,
+    )
     async def cancel_turn_endpoint(session_id: str) -> JSONResponse:
         return JSONResponse(runtime.cancel_session_turn(session_id))
 
-    @router.post("/sessions/{session_id}/compact")
+    @router.post(
+        "/sessions/{session_id}/compact",
+        tags=["sessions"],
+        summary="Manually compact session context",
+        response_model=CompactSessionResponse,
+        responses={
+            404: {"model": ErrorResponse, "description": "Session not found"},
+            409: {"model": ErrorResponse, "description": "Session busy or externally locked"},
+            500: {"model": ErrorResponse, "description": "Corrupted session data"},
+        },
+    )
     async def compact_session_endpoint(session_id: str) -> JSONResponse:
         return JSONResponse(await runtime.compact_session(session_id))
 

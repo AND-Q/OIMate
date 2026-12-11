@@ -724,3 +724,14 @@ def test_cli_serve_and_service_no_api_flags(tmp_path: Path) -> None:
         no_api=True,
     )
     assert "--no-api" in plan.content
+
+
+def test_openapi_schema_matches_exported_doc(tmp_path: Path) -> None:
+    """验证 docs/openapi.json 与 FastAPI 生成的 OpenAPI 3.1 规范保持严格同步"""
+    runtime, _ = _make_runtime(tmp_path, [])
+    live_schema = create_api_app(runtime, enable_docs=True).openapi()
+    doc_path = Path(__file__).resolve().parent.parent / "docs" / "openapi.json"
+    exported = json.loads(doc_path.read_text(encoding="utf-8"))
+    assert exported == live_schema
+    assert "HTTPBearer" in live_schema["components"]["securitySchemes"]
+    assert "/v1/sessions/{session_id}/compact" in live_schema["paths"]
