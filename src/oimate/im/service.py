@@ -83,6 +83,7 @@ def _build_serve_argv(
     env_file: Path | None,
     no_cron: bool = False,
     no_im: bool = False,
+    no_api: bool = False,
     no_mcp: bool = False,
 ) -> list[str]:
     argv = [*oimate_cmd, "serve"]
@@ -94,6 +95,8 @@ def _build_serve_argv(
         argv.append("--no-cron")
     if no_im:
         argv.append("--no-im")
+    if no_api:
+        argv.append("--no-api")
     if no_mcp:
         argv.append("--no-mcp")
     return argv
@@ -109,6 +112,7 @@ def render_launchd_plist(
     path_env: str | None = None,
     no_cron: bool = False,
     no_im: bool = False,
+    no_api: bool = False,
     no_mcp: bool = False,
 ) -> str:
     """生成 macOS LaunchAgent plist 配置（不含明文密钥，配置防崩溃重启节流）"""
@@ -118,6 +122,7 @@ def render_launchd_plist(
         env_file=env_file,
         no_cron=no_cron,
         no_im=no_im,
+        no_api=no_api,
         no_mcp=no_mcp,
     )
     log_file = str((logs_dir / "daemon.log").resolve())
@@ -162,6 +167,7 @@ def render_systemd_unit(
     system_scope: bool = False,
     no_cron: bool = False,
     no_im: bool = False,
+    no_api: bool = False,
     no_mcp: bool = False,
 ) -> str:
     """生成 Linux systemd unit 配置（不含明文密钥，退出码 78 停止无限重启）"""
@@ -171,6 +177,7 @@ def render_systemd_unit(
         env_file=env_file,
         no_cron=no_cron,
         no_im=no_im,
+        no_api=no_api,
         no_mcp=no_mcp,
     )
     exec_start = _systemd_escape_specifier(" ".join(shlex.quote(arg) for arg in argv))
@@ -227,6 +234,7 @@ def build_service_plan(
     oimate_cmd: list[str] | None = None,
     no_cron: bool = False,
     no_im: bool = False,
+    no_api: bool = False,
     no_mcp: bool = False,
 ) -> ServicePlan:
     """按当前操作系统生成开机自启服务配置路径与文件内容"""
@@ -242,6 +250,7 @@ def build_service_plan(
             env_file=env_file,
             no_cron=no_cron,
             no_im=no_im,
+            no_api=no_api,
             no_mcp=no_mcp,
         )
         return ServicePlan(
@@ -266,6 +275,7 @@ def build_service_plan(
             system_scope=root,
             no_cron=no_cron,
             no_im=no_im,
+            no_api=no_api,
             no_mcp=no_mcp,
         )
         return ServicePlan(

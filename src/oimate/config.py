@@ -149,6 +149,33 @@ class ImConfig(BaseModel):
         return Path(self.workspace).expanduser().resolve()
 
 
+class ApiConfig(BaseModel):
+    """HTTP+SSE 远程网关配置，Bearer Token 仅从环境变量读取，不落盘保存"""
+
+    enabled: bool = False
+    host: str = "127.0.0.1"
+    port: int = Field(default=8765, ge=1, le=65535)
+    token_env: str = "OIMATE_API_TOKEN"
+    approval_timeout_s: int = Field(default=180, ge=10, le=3600)
+    sse_ping_interval_s: float = Field(default=15.0, ge=1.0, le=300.0)
+
+    @field_validator("host", "token_env")
+    @classmethod
+    def _strip_text(cls, value: str) -> str:
+        return value.strip()
+
+    def resolve_token(self) -> str:
+        """按环境变量名读取网关 Bearer Token，缺失时抛出明确错误"""
+        env_name = self.token_env or "OIMATE_API_TOKEN"
+        token = os.environ.get(env_name, "").strip()
+        if not token:
+            raise RuntimeError(
+                f"API bearer token not found in environment variable '{env_name}'. "
+                f"Please export {env_name}=<your-secret-token> before enabling [api]."
+            )
+        return token
+
+
 class EmbeddingConfig(BaseModel):
     """可选向量检索模型配置，API Key 仅通过环境变量读取，设为空串表示本地免 Key 服务"""
 
@@ -260,6 +287,7 @@ class Config(BaseModel):
     web_search: WebSearchConfig = Field(default_factory=WebSearchConfig)
     mcp_servers: dict[str, McpServerConfig] = Field(default_factory=dict)
     im: ImConfig = Field(default_factory=ImConfig)
+    api: ApiConfig = Field(default_factory=ApiConfig)
     retrieval: RetrievalConfig = Field(default_factory=RetrievalConfig)
 
     @field_validator("mcp_servers")
@@ -295,6 +323,10 @@ class Config(BaseModel):
     @property
     def im_dir(self) -> Path:
         return self.oimate_home / "im"
+
+    @property
+    def api_dir(self) -> Path:
+        return self.oimate_home / "api"
 
     @property
     def logs_dir(self) -> Path:
@@ -418,6 +450,9 @@ def load_config(
         im_tbl = raw_toml.get("im")
         if isinstance(im_tbl, dict):
             data["im"] = im_tbl
+        api_tbl = raw_toml.get("api")
+        if isinstance(api_tbl, dict):
+            data["api"] = api_tbl
         retrieval_tbl = raw_toml.get("retrieval")
         if isinstance(retrieval_tbl, dict):
             data["retrieval"] = retrieval_tbl
@@ -488,6 +523,36 @@ def load_config(
     if im_changed:
         im_dict["feishu"] = feishu_dict
         data["im"] = im_dict
+
+    # 允许通过环境变量覆盖 HTTP+SSE 网关配置，便于快速调试与部署
+    api_raw = data.get("api")
+    api_dict = dict(api_raw) if isinstance(api_raw, dict) else {}
+    api_changed = False
+    if (raw_api_flag := os.environ.get("OIMATE_API_ENABLED", "").strip().lower()) in (
+        "1",
+        "true",
+        "yes",
+        "on",
+    ):
+        api_dict["enabled"] = True
+        api_changed = True
+    elif raw_api_flag in ("0", "false", "no", "off"):
+        api_dict["enabled"] = False
+        api_changed = True
+    if env_api_host := os.environ.get("OIMATE_API_HOST", "").strip():
+        api_dict["host"] = env_api_host
+        api_changed = True
+    if env_api_port := os.environ.get("OIMATE_API_PORT", "").strip():
+        try:
+            api_dict["port"] = int(env_api_port)
+        except ValueError as exc:
+            raise ValueError(f"Invalid OIMATE_API_PORT: '{env_api_port}'") from exc
+        api_changed = True
+    if env_api_token_env := os.environ.get("OIMATE_API_TOKEN_ENV", "").strip():
+        api_dict["token_env"] = env_api_token_env
+        api_changed = True
+    if api_changed:
+        data["api"] = api_dict
 
     # 允许通过环境变量覆盖向量与精排配置，便于离线测试与临时切换服务商
     ret_raw = data.get("retrieval")

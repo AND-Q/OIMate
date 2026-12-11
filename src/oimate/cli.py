@@ -8,12 +8,13 @@ import contextlib
 import os
 import signal
 import sys
-from collections.abc import AsyncIterator, Sequence
+from collections.abc import AsyncIterator, Callable, Sequence
 from pathlib import Path
 
 from rich.console import Console
 from rich.markup import escape as escape_markup
 
+from oimate.api import ApiRuntime, serve_api
 from oimate.config import Config, load_config, resolve_oimate_home
 from oimate.core.context import CHAT_SYSTEM_PROMPT, DEFAULT_SYSTEM_PROMPT
 from oimate.core.cron import (
@@ -407,7 +408,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     serve_p = sub.add_parser(
         "serve",
-        help="Run the unified background daemon (Feishu IM gateway + cron scheduler).",
+        help="Run the unified background daemon (Feishu IM, HTTP+SSE API, and cron scheduler).",
     )
     _add_common_flags(serve_p)
     serve_p.add_argument(
@@ -420,7 +421,13 @@ def build_parser() -> argparse.ArgumentParser:
         "--no-im",
         action="store_true",
         default=False,
-        help="Disable IM channels and only run the cron scheduler.",
+        help="Disable IM channels.",
+    )
+    serve_p.add_argument(
+        "--no-api",
+        action="store_true",
+        default=False,
+        help="Disable the HTTP+SSE remote API gateway.",
     )
     serve_p.add_argument(
         "--no-mcp",
@@ -471,6 +478,12 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         default=False,
         help="Pass --no-im to `oimate serve`.",
+    )
+    svc_install_p.add_argument(
+        "--no-api",
+        action="store_true",
+        default=False,
+        help="Pass --no-api to `oimate serve`.",
     )
     svc_install_p.add_argument(
         "--no-mcp",
@@ -797,6 +810,7 @@ async def _run_serve_command(args: argparse.Namespace, console: Console) -> int:
         raise DaemonConfigError(str(exc)) from exc
 
     enable_im = (not args.no_im) and config.im.feishu.enabled
+    enable_api = (not args.no_api) and config.api.enabled
     enable_cron = (not args.no_cron) and config.im.enable_cron
     use_mcp = (not args.no_mcp) and config.im.use_mcp
     workspace = (
@@ -805,10 +819,10 @@ async def _run_serve_command(args: argparse.Namespace, console: Console) -> int:
         else config.im.resolved_workspace()
     )
 
-    if not args.no_im and not config.im.feishu.enabled:
+    if not args.no_im and not config.im.feishu.enabled and not enable_api:
         console.print(
-            "[dim]Note: [im.feishu].enabled is false; starting cron scheduler only. "
-            "Set [im.feishu].enabled = true in config.toml to enable Feishu.[/dim]"
+            "[dim]Note: [im.feishu].enabled and [api].enabled are false; starting cron scheduler "
+            "only. Enable [im.feishu] or [api] in config.toml if needed.[/dim]"
         )
 
     def _make_provider(job_cfg: Config) -> OpenAICompatAdapter:
@@ -860,14 +874,35 @@ async def _run_serve_command(args: argparse.Namespace, console: Console) -> int:
         except (NotImplementedError, RuntimeError):
             pass
 
+    async def _run_api_server(
+        api_cfg: Config,
+        api_ws: Path,
+        api_token: str,
+        api_mcp_tools: Sequence[Tool],
+        api_stopper: asyncio.Event,
+        api_log: Callable[[str], None],
+    ) -> None:
+        runtime = ApiRuntime(
+            config=api_cfg,
+            workspace=api_ws,
+            bearer_token=api_token,
+            provider_factory=_make_provider,
+            registry_factory=build_default_registry,
+            mcp_tools=api_mcp_tools,
+            on_log=api_log,
+        )
+        await serve_api(runtime, stop_event=api_stopper, on_log=api_log)
+
     try:
         await run_unified_daemon(
             config=config,
             workspace=workspace,
             enable_im=enable_im,
+            enable_api=enable_api,
             enable_cron=enable_cron,
             use_mcp=use_mcp,
             channel_factory=_make_channel if enable_im else None,
+            api_server_factory=_run_api_server if enable_api else None,
             provider_factory=_make_provider,
             registry_factory=build_default_registry,
             cron_mcp_tools_factory=_open_cron_mcp_tools,
@@ -896,6 +931,7 @@ def _run_service_command(args: argparse.Namespace, console: Console) -> int:
             env_file=args.env_file,
             no_cron=args.no_cron,
             no_im=args.no_im,
+            no_api=args.no_api,
             no_mcp=args.no_mcp,
         )
         lines = install_service(plan, logs_dir=logs_dir, dry_run=args.dry_run)

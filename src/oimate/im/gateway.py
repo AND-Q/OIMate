@@ -1384,6 +1384,12 @@ async def run_unified_daemon(
     channel_factory: Callable[[Config], IMChannel] | None,
     provider_factory: Callable[[Config], ModelAdapter],
     registry_factory: Callable[[Config], ToolRegistry],
+    enable_api: bool = False,
+    api_server_factory: Callable[
+        [Config, Path, str, Sequence[Tool], asyncio.Event, Callable[[str], None]],
+        Awaitable[None],
+    ]
+    | None = None,
     cron_mcp_tools_factory: Callable[
         [Config, Path],
         contextlib.AbstractAsyncContextManager[list[Tool]],
@@ -1399,16 +1405,16 @@ async def run_unified_daemon(
     cron_now_fn: Callable[[], Any] | None = None,
     cron_max_sleep_s: float = 15.0,
 ) -> None:
-    """运行统一常驻后台服务：单进程并发托管飞书 IM 网关与 CronRunner 定时调度"""
+    """运行统一常驻后台服务：单进程并发托管飞书 IM、HTTP+SSE API 与 CronRunner 定时调度"""
 
     def _log(msg: str) -> None:
         if on_log is not None:
             on_log(msg)
 
-    if not enable_im and not enable_cron:
+    if not enable_im and not enable_cron and not enable_api:
         raise DaemonConfigError(
-            "Both IM and cron are disabled. Enable [im.feishu].enabled = true in config.toml "
-            "or remove --no-cron."
+            "IM, API, and cron are all disabled. Enable [im.feishu].enabled = true, "
+            "[api].enabled = true in config.toml, or remove --no-cron."
         )
 
     resolved_ws = workspace.expanduser().resolve()
@@ -1427,6 +1433,15 @@ async def run_unified_daemon(
             raise DaemonConfigError("IM channel factory is not configured.")
         try:
             channel = channel_factory(config)
+        except (RuntimeError, ValueError) as exc:
+            raise DaemonConfigError(str(exc)) from exc
+
+    api_token: str | None = None
+    if enable_api:
+        if api_server_factory is None:
+            raise DaemonConfigError("API server factory is not configured.")
+        try:
+            api_token = config.api.resolve_token()
         except (RuntimeError, ValueError) as exc:
             raise DaemonConfigError(str(exc)) from exc
 
@@ -1467,9 +1482,24 @@ async def run_unified_daemon(
                 ) from exc
             held_locks.append(im_lock)
 
+        if enable_api:
+            api_lock_path = config.api_dir / ".locks" / "_api_daemon.lock"
+            api_lock = FileLock(api_lock_path, owner="serve:api")
+            try:
+                api_lock.acquire(timeout=0.0)
+            except SessionLockError as exc:
+                holder = read_lock_holder(api_lock_path)
+                holder_desc = (
+                    f" ({holder.format_brief()})" if holder and holder.format_brief() else ""
+                )
+                raise DaemonConfigError(
+                    f"Another OIMate API daemon is already running{holder_desc}."
+                ) from exc
+            held_locks.append(api_lock)
+
         mcp_cm = (
             gateway_mcp_factory(config, resolved_ws)
-            if (enable_im and use_mcp and gateway_mcp_factory is not None)
+            if ((enable_im or enable_api) and use_mcp and gateway_mcp_factory is not None)
             else _empty_mcp_tools(config, resolved_ws)
         )
 
@@ -1527,9 +1557,26 @@ async def run_unified_daemon(
 
                 tasks.append(asyncio.create_task(_run_cron(), name="oimate-cron"))
 
+            if enable_api and api_server_factory is not None and api_token is not None:
+                tasks.append(
+                    asyncio.create_task(
+                        api_server_factory(
+                            config,
+                            resolved_ws,
+                            api_token,
+                            mcp_tools,
+                            stopper,
+                            _log,
+                        ),
+                        name="oimate-api",
+                    )
+                )
+
             mode_parts = []
             if enable_im:
                 mode_parts.append(f"im={channel.name if channel else 'none'}")
+            if enable_api:
+                mode_parts.append(f"api={config.api.host or '127.0.0.1'}:{config.api.port}")
             if enable_cron:
                 mode_parts.append("cron=on")
             _log(
