@@ -96,7 +96,7 @@ This file provides guidance to coding agents when working with code in this repo
 
 - **L0 `src/oimate/providers/`**：模型协议适配层（与 L1 独立）
   - `base.py`：`ModelAdapter` 协议、`Message`、`ToolCall`、`ToolSpec`、`TokenUsage`（`uncached_input_tokens` / `cache_read_tokens` / `cache_write_tokens` / `output_tokens` 互斥分桶 + `prompt_tokens` 属性）
-  - `openai_compat.py`：OpenAI 兼容流式适配，统一归一化 `prompt_tokens_details.cached_tokens` 与 `prompt_cache_hit_tokens`，支持 `reasoning_content` 同轮回传与跨用户轮次裁剪
+  - `openai_compat.py`：OpenAI 兼容流式适配，统一归一化 `prompt_tokens_details.cached_tokens` 与 `prompt_cache_hit_tokens`，支持全轮 `reasoning_content` 完整回放（Preserved Thinking）以保持跨轮前缀字节稳定
 - **L1 `src/oimate/tools/`**：无状态工具层（不感知会话，不依赖 L0/L2/L3）
   - `base.py`：`Tool` 协议、`ToolContext`、`ToolResult`、按名称字典序输出的 `ToolRegistry`
   - `filesystem.py`：`read_file`
