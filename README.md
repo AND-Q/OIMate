@@ -41,7 +41,7 @@ OIMate 不依赖 LangChain / LangGraph 等重型编排框架，也不引入 `tor
 - **单一 SQLite WAL 事件库**：所有会话以 append-only 方式写入 `~/.oimate/sessions/sessions.db`，每条事件立即提交，天然支持 `resume`、`sessions`、`trace` 与跨端互通（终端可直接 `resume` 飞书或定时任务会话）。
 - **工具调用严格成对**：无论执行成功、被拒、超时、熔断或 `Ctrl+C` 优雅取消，每个 `tool_call` 必然配对写入唯一一条 `tool_result`，保证任意时刻中断后均可无损恢复。
 - **多进程会话并发守卫**：通过跨进程会话文件锁、`BEGIN IMMEDIATE` 写事务抖动重试与 `(session_id, sequence)` 唯一序号约束，防止 CLI、飞书 IM、SSE 网关与 Cron 同时写入造成静默覆盖。
-- **多厂商 Usage 归一化**：L0 将输入 Token 归一化为 `uncached_input_tokens` / `cache_read_tokens` / `cache_write_tokens` / `output_tokens` 四个互斥分桶，统一兼容 OpenAI 与 DeepSeek 缓存计费口径，并支持思考模型 `reasoning_content` 同轮回传与跨轮裁剪。
+- **多厂商 Usage 归一化**：L0 将输入 Token 归一化为 `uncached_input_tokens` / `cache_read_tokens` / `cache_write_tokens` / `output_tokens` 四个互斥分桶，统一兼容 OpenAI 与 DeepSeek 缓存计费口径，并支持新一代思考模型全轮 `reasoning_content` 回放（Preserved Thinking）与前缀字节稳定。
 
 ### 3. 确定性安全护栏与分层审批
 所有工具调用均经过固定管线：**参数校验 → 写前预检（路径安全 + 写前必读）→ Gatekeeper 审批 → 写前复查 → 执行 → 落盘截断 → 写入 `tool_result`**。

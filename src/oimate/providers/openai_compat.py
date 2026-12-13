@@ -79,21 +79,14 @@ def normalize_openai_usage(raw_usage: Any) -> TokenUsage:
 
 
 def serialize_messages(messages: list[Message]) -> list[dict[str, Any]]:
-    """把标准 Message 列表转成 OpenAI Chat Completions 接口所需的 JSON 列表。
+    """把标准 Message 列表转成 OpenAI Chat Completions 接口所需的 JSON 列表
 
-    仅保留当前用户这一轮（最后一条 `user` 消息之后）assistant 消息里的
-    `reasoning_content`，更早轮次的思考过程会裁剪掉，以符合 DeepSeek 等
-    推理模型 API 的要求
+    原样回传所有 assistant 消息中的 `reasoning_content`，以支持新一代推理模型的
+    跨轮思考回放（Preserved Thinking）并保持前缀字节稳定
     """
-    # 找到最后一条用户消息的索引，之后的 assistant 消息才会保留 reasoning_content
-    last_user_idx = -1
-    for i, msg in enumerate(messages):
-        if msg.role == "user":
-            last_user_idx = i
-
     # 把消息列表转成 OpenAI 接口的格式
     out: list[dict[str, Any]] = []
-    for i, msg in enumerate(messages):
+    for msg in messages:
         if msg.role == "system":
             out.append({"role": "system", "content": msg.content})
         elif msg.role == "user":
@@ -120,7 +113,7 @@ def serialize_messages(messages: list[Message]) -> list[dict[str, Any]]:
                 ]
             elif item["content"] is None:
                 item["content"] = ""
-            if msg.reasoning and i > last_user_idx:
+            if msg.reasoning:
                 item["reasoning_content"] = msg.reasoning
             out.append(item)
         elif msg.role == "tool":

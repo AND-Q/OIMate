@@ -64,19 +64,14 @@ def estimate_request_tokens(
     messages: list[Message],
     tools: list[ToolSpec] | tuple[ToolSpec, ...] = (),
 ) -> int:
-    """估算单次模型请求的输入 Token 总量（含消息正文、工具调用参数、当前轮思考与工具定义）"""
-    # 与 openai_compat.serialize_messages 保持一致：只有最后一条 user 之后的 reasoning 会发给模型
-    last_user_idx = -1
-    for i, msg in enumerate(messages):
-        if msg.role == "user":
-            last_user_idx = i
-
+    """估算单次模型请求的输入 Token 总量（含消息正文、工具调用参数、思考过程与工具定义）"""
+    # 与 openai_compat.serialize_messages 保持一致：计入所有回传给模型的 reasoning
     total = 0
-    for i, msg in enumerate(messages):
+    for msg in messages:
         # 每条消息计入固定角色封装开销
         total += 4
         total += estimate_text_tokens(msg.content)
-        if msg.reasoning and i > last_user_idx:
+        if msg.reasoning:
             total += estimate_text_tokens(msg.reasoning)
         for tc in msg.tool_calls:
             total += estimate_text_tokens(tc.name)

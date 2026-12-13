@@ -11,6 +11,7 @@ import pytest
 from oimate.core.compaction import (
     SUMMARY_TRANSCRIPT_TOOL_MAX_CHARS,
     build_summary_messages,
+    estimate_request_tokens,
     estimate_text_tokens,
     split_events_for_compaction,
 )
@@ -21,7 +22,7 @@ from oimate.core.context import (
     project_messages,
     tool_specs_from_registry,
 )
-from oimate.providers.base import TokenUsage, ToolCall
+from oimate.providers.base import Message, TokenUsage, ToolCall
 from oimate.session.events import (
     AssistantMessageEvent,
     CompactionEvent,
@@ -242,6 +243,26 @@ def test_compaction_token_estimator_and_turn_splitting() -> None:
     assert estimate_text_tokens("你好世界") == 4
     assert estimate_text_tokens("abcdefgh") == 2
     assert estimate_text_tokens("你好abcd") == 3
+
+    # 跨轮回传的历史 reasoning 与当前轮 reasoning 均应计入请求 Token 估算
+    without_reasoning = estimate_request_tokens(
+        [
+            Message(role="user", content="turn 1"),
+            Message(role="assistant", content="ans 1"),
+            Message(role="user", content="turn 2"),
+            Message(role="assistant", content="ans 2"),
+        ]
+    )
+    with_reasoning = estimate_request_tokens(
+        [
+            Message(role="user", content="turn 1"),
+            Message(role="assistant", content="ans 1", reasoning="历史思考"),
+            Message(role="user", content="turn 2"),
+            Message(role="assistant", content="ans 2", reasoning="当前思考"),
+        ]
+    )
+    expected_delta = estimate_text_tokens("历史思考") + estimate_text_tokens("当前思考")
+    assert with_reasoning - without_reasoning == expected_delta
 
     events = [
         _start_event("s1"),

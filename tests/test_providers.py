@@ -81,12 +81,14 @@ def test_token_usage_disjoint_buckets() -> None:
     assert u.cache_hit_rate == pytest.approx(0.6)
 
 
-def test_serialize_messages_prunes_old_reasoning_and_keeps_in_turn_reasoning() -> None:
+def test_serialize_messages_preserves_reasoning_across_turns() -> None:
     msgs = [
         Message(role="system", content="sys"),
         Message(role="user", content="turn 1"),
         Message(role="assistant", content="ans 1", reasoning="old thinking"),
         Message(role="user", content="turn 2"),
+        Message(role="assistant", content="ans 2"),
+        Message(role="user", content="turn 3"),
         Message(
             role="assistant",
             content="",
@@ -96,10 +98,11 @@ def test_serialize_messages_prunes_old_reasoning_and_keeps_in_turn_reasoning() -
         Message(role="tool", tool_call_id="c1", name="read_file", content="file data"),
     ]
     serialized = serialize_messages(msgs)
-    assert "reasoning_content" not in serialized[2]
-    assert serialized[4]["reasoning_content"] == "current tool thinking"
+    assert serialized[2]["reasoning_content"] == "old thinking"
+    assert "reasoning_content" not in serialized[4]
+    assert serialized[6]["reasoning_content"] == "current tool thinking"
     # 工具调用的参数键应按字母序排列，确保每次序列化结果一致
-    assert serialized[4]["tool_calls"][0]["function"]["arguments"] == '{"a": 1, "b": 2}'
+    assert serialized[6]["tool_calls"][0]["function"]["arguments"] == '{"a": 1, "b": 2}'
 
 
 class _FakeAsyncStream:
