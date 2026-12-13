@@ -34,13 +34,13 @@ OIMate 不依赖 LangChain / LangGraph 等重型编排框架，也不引入 `tor
 - **静态前缀冻结与哈希校验**：System Prompt、按字典序固定排列的 Tool Schema、全局/工作区 `AGENTS.md`、长期记忆全文及 Skills 索引在会话启动时冻结为快照，并写入 `prefix_hash`；一个压缩周期内保持字节级不变。
 - **确定性纯函数投影**：发给模型的 `messages` 由 SQLite 事件流纯函数投影生成，不读磁盘；动态时间与工作区状态在写入 `user_message` 时即固化进事件，确保同一事件流在 `resume` 或重放时字节级一致。
 - **写时落盘（Spill-on-Write）**：超长工具输出在脱敏后、入库前自动落盘至 `sessions/<id>/outputs/<call_id>.txt`，上下文仅保留首尾片段与文件路径，不回溯改写历史消息，避免击穿缓存。
-- **非破坏式自动压缩**：输入接近上下文阈值（默认 80%）时，在完整轮次边界安全切分（绝不拆开成对的 `assistant_message` 与 `tool_result`），复用当前前缀生成结构化摘要并追加 `compaction` 事件，原始历史完整留存。
+- **非破坏式自动压缩**：输入接近上下文阈值（默认 80%）时，在完整轮次边界安全切分（绝不拆开成对的 `assistant_message` 与 `tool_result`），将待压缩历史整理为纯文本抄本，通过独立的无工具摘要请求生成结构化摘要并追加 `compaction` 事件，原始历史完整留存。
 - **无副作用计划复述**：`todo_write` 仅将格式化清单写入尾部 `tool_result`，绝不污染 System Prompt，在长任务中保持计划聚焦且不破坏前缀缓存。
 
 ### 2. 事件溯源、多进程并发安全与可观测性
 - **单一 SQLite WAL 事件库**：所有会话以 append-only 方式写入 `~/.oimate/sessions/sessions.db`，每条事件立即提交，天然支持 `resume`、`sessions`、`trace` 与跨端互通（终端可直接 `resume` 飞书或定时任务会话）。
 - **工具调用严格成对**：无论执行成功、被拒、超时、熔断或 `Ctrl+C` 优雅取消，每个 `tool_call` 必然配对写入唯一一条 `tool_result`，保证任意时刻中断后均可无损恢复。
-- **多进程会话并发守卫**：通过跨进程会话文件锁与 `session_version` 乐观并发检查，防止 CLI、飞书 IM 与 Cron 同时写入同一会话造成静默覆盖。
+- **多进程会话并发守卫**：通过跨进程会话文件锁、`BEGIN IMMEDIATE` 写事务抖动重试与 `(session_id, sequence)` 唯一序号约束，防止 CLI、飞书 IM、SSE 网关与 Cron 同时写入造成静默覆盖。
 - **多厂商 Usage 归一化**：L0 将输入 Token 归一化为 `uncached_input_tokens` / `cache_read_tokens` / `cache_write_tokens` / `output_tokens` 四个互斥分桶，统一兼容 OpenAI 与 DeepSeek 缓存计费口径，并支持思考模型 `reasoning_content` 同轮回传与跨轮裁剪。
 
 ### 3. 确定性安全护栏与分层审批
