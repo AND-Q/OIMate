@@ -8,7 +8,9 @@ import contextlib
 import os
 import signal
 import sys
+import tempfile
 from collections.abc import AsyncIterator, Callable, Sequence
+from dataclasses import asdict
 from pathlib import Path
 
 from rich.console import Console
@@ -38,10 +40,18 @@ from oimate.core.notes_index import (
 )
 from oimate.core.subagent import SubagentTool
 from oimate.eval import (
+    CompactionCaseResult,
     EvalRunResult,
+    agent_report_to_dict,
+    compaction_report_to_dict,
+    compare_eval_files,
+    replay_session_compaction,
     resolve_pricing,
+    run_compaction_eval_suite,
     run_eval_suite,
+    select_compaction_cases,
     select_eval_tasks,
+    write_eval_json,
 )
 from oimate.im import (
     EXIT_CONFIG_ERROR,
@@ -73,13 +83,16 @@ from oimate.tools.todo import TodoWriteTool
 from oimate.tools.web import WebFetchTool, WebSearchTool
 from oimate.ui.terminal import (
     TerminalUI,
+    render_compaction_eval_report,
     render_cron_jobs,
     render_cron_run_result,
     render_cron_status,
+    render_eval_comparison,
     render_eval_report,
     render_notes_eval_report,
     render_notes_index_status,
     render_notes_search_results,
+    render_session_compaction_replay,
     render_session_trace,
     render_sessions_list,
 )
@@ -309,21 +322,51 @@ def build_parser() -> argparse.ArgumentParser:
 
     eval_p = sub.add_parser(
         "eval",
-        help="Run deterministic benchmark tasks in isolated temporary workspaces.",
+        help="Run deterministic agent/compaction benchmarks or compare saved eval JSON reports.",
     )
     _add_common_flags(eval_p, include_workspace=False)
+    eval_p.add_argument(
+        "--suite",
+        choices=("agent", "compaction", "all"),
+        default="agent",
+        help="Benchmark suite to run: agent (default), compaction, or all.",
+    )
     eval_p.add_argument(
         "--tasks",
         default=None,
         metavar="LIST",
-        help="Comma-separated subset of tasks to run (defaults to all 5 built-in tasks).",
+        help="Comma-separated subset of tasks/cases to run (defaults to all in selected suite).",
     )
     eval_p.add_argument(
         "--runs",
         type=int,
         default=1,
         metavar="N",
-        help="Number of repeated runs per task (default: 1).",
+        help="Number of repeated runs per task/case (default: 1).",
+    )
+    eval_p.add_argument(
+        "--session-id",
+        default=None,
+        metavar="ID",
+        help=(
+            "With --suite compaction, replay compaction read-only against a real session in "
+            "sessions.db without modifying the database."
+        ),
+    )
+    eval_p.add_argument(
+        "--json-out",
+        type=Path,
+        default=None,
+        metavar="PATH",
+        help="Write structured evaluation results to a JSON file for archiving or A/B comparison.",
+    )
+    eval_p.add_argument(
+        "--compare",
+        nargs=2,
+        type=Path,
+        default=None,
+        metavar=("BASE_JSON", "CAND_JSON"),
+        help="Compare two saved eval JSON reports offline (no API key required).",
     )
     eval_p.add_argument(
         "--input-price",
@@ -544,12 +587,15 @@ def build_parser() -> argparse.ArgumentParser:
     )
     index_eval_p = index_sub.add_parser(
         "eval",
-        help="Evaluate retrieval metrics (Hit@K, Recall@K, MRR, nDCG@K) on a JSON dataset.",
+        help="Evaluate retrieval metrics (Hit@K, Recall@K, MRR, nDCG@K) on a JSON/JSONL dataset.",
     )
     index_eval_p.add_argument(
         "dataset",
         type=Path,
-        help="Path to JSON array of {query, expected: [...], path_prefix?} evaluation cases.",
+        help=(
+            "Path to JSON array or JSONL of "
+            "{query, expected: [...], path_prefix?} evaluation cases."
+        ),
     )
     index_eval_p.add_argument(
         "--k",
@@ -563,6 +609,25 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         metavar="LIST",
         help="Comma-separated modes to compare (e.g. fts,vector,hybrid,hybrid+rerank).",
+    )
+    index_eval_p.add_argument(
+        "--notes-dir",
+        dest="notes_dirs",
+        action="append",
+        type=Path,
+        default=None,
+        metavar="DIR",
+        help=(
+            "Evaluate against specific note directory/directories in an isolated temporary index "
+            "(repeatable; never modifies ~/.oimate/index/notes_index.db)."
+        ),
+    )
+    index_eval_p.add_argument(
+        "--json-out",
+        type=Path,
+        default=None,
+        metavar="PATH",
+        help="Write structured retrieval evaluation report JSON to this path.",
     )
 
     return parser
@@ -614,10 +679,17 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         ):
             if val is not None and val < 0:
                 parser.error(f"{flag} must be >= 0")
+        if args.session_id is not None and args.suite != "compaction":
+            parser.error("--session-id requires --suite compaction")
         if args.tasks is not None:
             names = [part.strip() for part in args.tasks.split(",") if part.strip()]
             try:
-                select_eval_tasks(names)
+                if args.suite == "compaction":
+                    select_compaction_cases(names)
+                elif args.suite == "agent":
+                    select_eval_tasks(names)
+                else:
+                    parser.error("--tasks cannot be combined with --suite all")
             except ValueError as exc:
                 parser.error(str(exc))
     return args
@@ -1029,15 +1101,80 @@ async def _run_index_command(args: argparse.Namespace, console: Console) -> int:
                 modes.extend(["vector", "hybrid"])
                 if reranker is not None:
                     modes.append("hybrid+rerank")
-        summaries = await evaluate_notes_index(
-            index,
-            cases,
-            modes=modes,
-            k=args.k,
-            embedder=embedder,
-            reranker=reranker,
-        )
+
+        override_dirs: list[Path] = []
+        if args.notes_dirs:
+            for raw_dir in args.notes_dirs:
+                resolved = raw_dir.expanduser().resolve()
+                if not resolved.is_dir():
+                    raise ValueError(f"--notes-dir does not exist or is not a directory: {raw_dir}")
+                override_dirs.append(resolved)
+
+        if override_dirs:
+            with tempfile.TemporaryDirectory(prefix="oimate-index-eval-") as tmp_home:
+                isolated_retrieval = config.retrieval.model_copy(
+                    update={
+                        "note_dirs": [str(p) for p in override_dirs],
+                        "include_default_notes_dir": False,
+                    }
+                )
+                isolated_cfg = config.model_copy(
+                    update={
+                        "oimate_home": Path(tmp_home),
+                        "retrieval": isolated_retrieval,
+                    }
+                )
+                eval_index = NotesHybridIndex(isolated_cfg)
+                summaries = await evaluate_notes_index(
+                    eval_index,
+                    cases,
+                    modes=modes,
+                    k=args.k,
+                    embedder=embedder,
+                    reranker=reranker,
+                )
+                effective_dirs = [str(p) for p in override_dirs]
+        else:
+            summaries = await evaluate_notes_index(
+                index,
+                cases,
+                modes=modes,
+                k=args.k,
+                embedder=embedder,
+                reranker=reranker,
+            )
+            effective_dirs = [
+                str(p) for p in config.retrieval.resolved_note_dirs(config.oimate_home)
+            ]
+
         render_notes_eval_report(console, summaries)
+        if args.json_out is not None:
+            payload = {
+                "kind": "retrieval_eval",
+                "dataset": str(args.dataset),
+                "k": args.k,
+                "cases": len(cases),
+                "notes_dirs": effective_dirs,
+                "modes": list(modes),
+                "retrieval_config": {
+                    "fts_weight": config.retrieval.fts_weight,
+                    "vector_weight": config.retrieval.vector_weight,
+                    "rrf_k": config.retrieval.rrf_k,
+                    "embedding_model": (
+                        config.retrieval.embedding.model
+                        if config.retrieval.embedding.enabled
+                        else None
+                    ),
+                    "rerank_model": (
+                        config.retrieval.rerank.model
+                        if config.retrieval.rerank.enabled
+                        else None
+                    ),
+                },
+                "summaries": [asdict(s) for s in summaries],
+            }
+            out_path = write_eval_json(args.json_out, payload)
+            console.print(f"[dim]Saved retrieval eval JSON to {out_path}[/dim]")
         return 0
 
     raise ValueError(f"Unsupported index action: {action}")
@@ -1077,18 +1214,23 @@ async def _run_async(args: argparse.Namespace) -> int:
         return 0
 
     if args.command == "eval":
+        if args.compare is not None:
+            base_path, cand_path = args.compare
+            comparison = compare_eval_files(base_path, cand_path)
+            render_eval_comparison(console, comparison)
+            return 0
+
         config = load_config(
             model_override=args.model,
             base_url_override=args.base_url,
             api_key_env_override=args.api_key_env,
         )
         api_key = config.resolve_api_key()
-        task_names = (
+        selected_names = (
             [part.strip() for part in args.tasks.split(",") if part.strip()]
             if args.tasks is not None
             else None
         )
-        tasks = select_eval_tasks(task_names)
         pricing = resolve_pricing(
             config.model,
             input_price=args.input_price,
@@ -1104,28 +1246,115 @@ async def _run_async(args: argparse.Namespace) -> int:
                 temperature=config.temperature,
             )
 
-        def _on_progress(done: int, total: int, result: EvalRunResult) -> None:
-            status = "[green]PASS[/green]" if result.passed else "[red]FAIL[/red]"
-            detail = "" if result.passed else f" — {escape_markup(result.reason)}"
-            idx_label = escape_markup(f"[{done}/{total}]")
-            console.print(
-                f"[dim]{idx_label}[/dim] {escape_markup(result.task_name)} "
-                f"(run {result.run_index}/{args.runs}) ... "
-                f"{status} [dim]({result.steps} steps, {result.duration_s:.1f}s)[/dim]{detail}"
+        # 模式 1：针对本机真实会话做纯只读模拟压缩回放
+        if args.session_id is not None:
+            replay = await replay_session_compaction(
+                sessions_dir=config.sessions_dir,
+                session_id=args.session_id,
+                config=config,
+                provider=_make_provider(),
+                pricing=pricing,
             )
+            render_session_compaction_replay(console, replay)
+            if args.json_out is not None:
+                out_path = write_eval_json(
+                    args.json_out,
+                    {
+                        "kind": "session_compaction_replay",
+                        "session_id": replay.session_id,
+                        "model": replay.model,
+                        "total_events": replay.total_events,
+                        "compacted_turns": replay.compacted_turns,
+                        "tokens_before": replay.tokens_before,
+                        "tokens_after": replay.tokens_after,
+                        "compression_ratio": round(replay.compression_ratio, 6),
+                        "active_todos_count": replay.active_todos_count,
+                        "summary_text": replay.summary_text,
+                        "error": replay.error,
+                        "duration_s": round(replay.duration_s, 4),
+                        "cost_usd": (
+                            round(replay.cost_usd, 6) if replay.cost_usd is not None else None
+                        ),
+                    },
+                )
+                console.print(f"[dim]Saved replay JSON to {out_path}[/dim]")
+            return 0 if replay.error is None else 1
 
-        report = await run_eval_suite(
-            tasks=tasks,
-            runs=args.runs,
-            base_config=config,
-            provider_factory=_make_provider,
-            registry_factory=build_default_registry,
-            pricing=pricing,
-            keep_failed=args.keep_failed,
-            on_run_complete=_on_progress,
+        # 模式 2：端到端 Agent 套件 / 压缩召回套件 / 两者串联
+        agent_report = None
+        compaction_report = None
+
+        if args.suite in ("agent", "all"):
+            agent_task_filter = selected_names if args.suite == "agent" else None
+            tasks = select_eval_tasks(agent_task_filter)
+
+            def _on_progress(done: int, total: int, result: EvalRunResult) -> None:
+                status = "[green]PASS[/green]" if result.passed else "[red]FAIL[/red]"
+                detail = "" if result.passed else f" — {escape_markup(result.reason)}"
+                idx_label = escape_markup(f"[{done}/{total}]")
+                console.print(
+                    f"[dim]{idx_label}[/dim] {escape_markup(result.task_name)} "
+                    f"(run {result.run_index}/{args.runs}) ... "
+                    f"{status} [dim]({result.steps} steps, {result.duration_s:.1f}s)[/dim]{detail}"
+                )
+
+            agent_report = await run_eval_suite(
+                tasks=tasks,
+                runs=args.runs,
+                base_config=config,
+                provider_factory=_make_provider,
+                registry_factory=build_default_registry,
+                pricing=pricing,
+                keep_failed=args.keep_failed,
+                on_run_complete=_on_progress,
+            )
+            render_eval_report(console, agent_report)
+
+        if args.suite in ("compaction", "all"):
+            comp_filter = selected_names if args.suite == "compaction" else None
+            comp_cases = select_compaction_cases(comp_filter)
+
+            def _on_comp_progress(done: int, total: int, result: CompactionCaseResult) -> None:
+                status = "[green]PASS[/green]" if result.passed else "[red]FAIL[/red]"
+                idx_label = escape_markup(f"[{done}/{total}]")
+                console.print(
+                    f"[dim]{idx_label}[/dim] {escape_markup(result.case_name)} "
+                    f"(run {result.run_index}/{args.runs}) ... "
+                    f"{status} [dim](freed {result.compression_ratio * 100:.1f}%, "
+                    f"recall {result.probes_passed}/{result.probes_total}, "
+                    f"{result.duration_s:.1f}s)[/dim]"
+                )
+
+            compaction_report = await run_compaction_eval_suite(
+                cases=comp_cases,
+                runs=args.runs,
+                model=config.model,
+                provider_factory=_make_provider,
+                pricing=pricing,
+                on_case_complete=_on_comp_progress,
+            )
+            render_compaction_eval_report(console, compaction_report)
+
+        if args.json_out is not None:
+            if agent_report is not None and compaction_report is not None:
+                payload = {
+                    "kind": "combined_eval",
+                    "model": config.model,
+                    "agent": agent_report_to_dict(agent_report),
+                    "compaction": compaction_report_to_dict(compaction_report),
+                }
+            elif agent_report is not None:
+                payload = agent_report_to_dict(agent_report)
+            else:
+                assert compaction_report is not None
+                payload = compaction_report_to_dict(compaction_report)
+            out_path = write_eval_json(args.json_out, payload)
+            console.print(f"[dim]Saved eval JSON to {out_path}[/dim]")
+
+        all_ok = (agent_report is None or agent_report.all_passed) and (
+            compaction_report is None or compaction_report.all_passed
         )
-        render_eval_report(console, report)
-        return 0 if report.all_passed else 1
+        return 0 if all_ok else 1
 
     if args.command == "cron":
         return await _run_cron_command(args, console)

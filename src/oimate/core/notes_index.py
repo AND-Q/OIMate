@@ -1609,9 +1609,19 @@ def compute_ndcg_at_k(
 
 
 def load_eval_cases(path: Path) -> list[RetrievalEvalCase]:
-    """从 JSON 文件加载离线检索评测集（数组，每项含 query 与 expected 列表）"""
+    """从 JSON 数组或 JSONL 文件加载离线检索评测集（每项含 query 与 expected 列表）"""
     raw_text = path.read_text(encoding="utf-8")
-    data = json.loads(raw_text)
+    stripped = raw_text.strip()
+    if not stripped:
+        raise ValueError("Evaluation file must not be empty.")
+    if path.suffix.lower() == ".jsonl" or (not stripped.startswith("[")):
+        data: Any = [
+            json.loads(line)
+            for line in stripped.splitlines()
+            if line.strip()
+        ]
+    else:
+        data = json.loads(stripped)
     if not isinstance(data, list) or not data:
         raise ValueError("Evaluation file must be a non-empty JSON array of cases.")
     cases: list[RetrievalEvalCase] = []

@@ -52,7 +52,12 @@ from oimate.ui.markdown_stream import MarkdownStreamRenderer
 if TYPE_CHECKING:
     from oimate.core.cron import CronJobConfig, CronRunRecord
     from oimate.core.notes_index import ModeEvalSummary, NotesIndexStatus, NotesSearchResponse
-    from oimate.eval import EvalSuiteReport
+    from oimate.eval import (
+        CompactionEvalReport,
+        EvalComparisonSummary,
+        EvalSuiteReport,
+        SessionCompactionReplayResult,
+    )
 
 
 def _format_local_timestamp(raw_iso: str) -> str:
@@ -610,6 +615,164 @@ def render_eval_report(console: Console, report: EvalSuiteReport) -> None:
             "[dim]Tip: re-run failed tasks with --keep-failed "
             "to preserve workspace and trace.[/dim]"
         )
+
+
+def render_compaction_eval_report(console: Console, report: CompactionEvalReport) -> None:
+    """以明细表、类别召回汇总与总览面板展示上下文压缩召回评测结果"""
+    table = Table(show_header=True, header_style="bold")
+    table.add_column("Case", style="cyan", no_wrap=True)
+    table.add_column("Run", justify="right", no_wrap=True)
+    table.add_column("Rounds", justify="right", no_wrap=True)
+    table.add_column("Tokens (Before->After)", justify="right", no_wrap=True)
+    table.add_column("Freed", justify="right", no_wrap=True)
+    table.add_column("Probe Recall", justify="right", no_wrap=True)
+    table.add_column("Notes")
+
+    for case in report.case_results:
+        recall_style = "green" if case.passed else "red"
+        recall_text = (
+            f"[{recall_style}]{case.probes_passed}/{case.probes_total} "
+            f"({case.recall_rate * 100.0:.1f}%)[/{recall_style}]"
+            if case.probes_total > 0
+            else "[red]0/0[/red]"
+        )
+        if not case.compacted_ok:
+            notes = case.compaction_error or "compaction failed"
+        else:
+            failed_probes = [
+                f"{p.probe_id}: {p.reason}" for p in case.probe_results if not p.passed
+            ]
+            notes = "; ".join(failed_probes) if failed_probes else "ok"
+        table.add_row(
+            escape_markup(case.case_name),
+            str(case.run_index),
+            str(case.compaction_rounds),
+            f"{case.tokens_before:,} -> {case.tokens_after:,}",
+            f"{case.compression_ratio * 100.0:.1f}%",
+            recall_text,
+            escape_markup(_single_line_preview(notes, 90)),
+        )
+
+    console.print()
+    console.print(table)
+
+    cat_parts = [
+        f"{cat}={p}/{t} ({(p / t * 100.0) if t else 0.0:.0f}%)"
+        for cat, (p, t) in report.category_recall().items()
+    ]
+    cat_line = " | ".join(cat_parts) if cat_parts else "(none)"
+    cost_line = (
+        f"${report.total_cost_usd:.4f}"
+        if report.total_cost_usd is not None
+        else "N/A (pass --input-price/--output-price to estimate)"
+    )
+    border = "green" if report.all_passed else "red"
+    console.print(
+        Panel(
+            f"Model:           [green]{escape_markup(report.model)}[/green]   "
+            f"Runs/case: {report.runs_per_case}\n"
+            f"Probe recall:    {report.total_probes_passed}/{report.total_probes} "
+            f"({report.overall_recall * 100.0:.1f}%)   "
+            f"Avg freed: {report.avg_compression_ratio * 100.0:.1f}%\n"
+            f"By category:     {escape_markup(cat_line)}\n"
+            f"Tokens:          compact_prompt={report.compaction_usage.prompt_tokens:,} | "
+            f"probe_prompt={report.probe_usage.prompt_tokens:,} | "
+            f"total_out={report.total_usage.output_tokens:,}\n"
+            f"Est. cost:       {escape_markup(cost_line)}",
+            title="Compaction Recall Eval Summary",
+            border_style=border,
+        )
+    )
+
+
+def render_session_compaction_replay(
+    console: Console, result: SessionCompactionReplayResult
+) -> None:
+    """展示真实历史会话只读模拟压缩的前后对比与摘要正文"""
+    if result.error:
+        console.print(
+            Panel(
+                f"Session: [cyan]{escape_markup(result.session_id)}[/cyan]\n"
+                f"Error:   [red]{escape_markup(result.error)}[/red]",
+                title="Session Compaction Replay",
+                border_style="red",
+            )
+        )
+        return
+
+    cost_line = (
+        f"${result.cost_usd:.4f}"
+        if result.cost_usd is not None
+        else "N/A"
+    )
+    console.print(
+        Panel(
+            f"Session:     [cyan]{escape_markup(result.session_id)}[/cyan] "
+            f"(read-only replay; sessions.db untouched)\n"
+            f"Model:       [green]{escape_markup(result.model)}[/green]   "
+            f"Events: {result.total_events}   Turns compacted: {result.compacted_turns}\n"
+            f"Tokens:      {result.tokens_before:,} -> {result.tokens_after:,} "
+            f"(freed {result.compression_ratio * 100.0:.1f}%)   "
+            f"Active todos kept: {result.active_todos_count}\n"
+            f"Summary API: prompt={result.usage.prompt_tokens:,} | "
+            f"out={result.usage.output_tokens:,} | cost={escape_markup(cost_line)} "
+            f"({result.duration_s:.1f}s)",
+            title="Session Compaction Replay",
+            border_style="cyan",
+        )
+    )
+    console.print(
+        Panel(
+            escape_markup(result.summary_text),
+            title="Generated Summary",
+            border_style="dim",
+        )
+    )
+
+
+def render_eval_comparison(console: Console, comparison: EvalComparisonSummary) -> None:
+    """以清晰色标表格对比两份评测 JSON 的指标变化（A/B 对比）"""
+    color_map = {"improved": "green", "regressed": "red", "same": "dim"}
+
+    if comparison.headline_rows:
+        head_table = Table(
+            title=f"Eval A/B Headline ({comparison.kind})",
+            show_header=True,
+            header_style="bold",
+        )
+        head_table.add_column("Metric", style="cyan", no_wrap=True)
+        head_table.add_column(escape_markup(comparison.base_label), justify="right")
+        head_table.add_column(escape_markup(comparison.cand_label), justify="right")
+        head_table.add_column("Delta", justify="right", no_wrap=True)
+        for row in comparison.headline_rows:
+            c = color_map.get(row.status, "dim")
+            head_table.add_row(
+                escape_markup(row.name),
+                escape_markup(row.base_metric),
+                escape_markup(row.cand_metric),
+                f"[{c}]{escape_markup(row.delta_text)}[/{c}]",
+            )
+        console.print(head_table)
+
+    if comparison.detail_rows:
+        detail_table = Table(
+            title=f"Per-Item Breakdown ({comparison.kind})",
+            show_header=True,
+            header_style="bold",
+        )
+        detail_table.add_column("Item", style="cyan", no_wrap=True)
+        detail_table.add_column(escape_markup(comparison.base_label), justify="right")
+        detail_table.add_column(escape_markup(comparison.cand_label), justify="right")
+        detail_table.add_column("Delta", justify="right", no_wrap=True)
+        for row in comparison.detail_rows:
+            c = color_map.get(row.status, "dim")
+            detail_table.add_row(
+                escape_markup(row.name),
+                escape_markup(row.base_metric),
+                escape_markup(row.cand_metric),
+                f"[{c}]{escape_markup(row.delta_text)}[/{c}]",
+            )
+        console.print(detail_table)
 
 
 def render_notes_index_status(console: Console, status: NotesIndexStatus) -> None:

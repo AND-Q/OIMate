@@ -296,11 +296,25 @@ def test_compaction_token_estimator_and_turn_splitting() -> None:
     assert auto_plan.compacted_through_sequence == 5
     assert [e.sequence for e in auto_plan.events_to_compact] == [2, 3, 4, 5]
 
-    # 抄本截断超长工具输出并带出旧摘要
+    # 抄本按头尾截断超长工具输出并带出旧摘要
     summary_msgs = build_summary_messages("Earlier summary", auto_plan.events_to_compact)
     assert [m.role for m in summary_msgs] == ["system", "user"]
     assert "Earlier summary" in summary_msgs[1].content
     assert "省略 500 字符" in summary_msgs[1].content
+
+    # 验证头尾保留（40% 开头 + 60% 结尾）：结尾关键报错信息不会被丢弃
+    tail_events = [
+        ToolResultEvent(
+            sequence=1,
+            call_id="tail-1",
+            tool_name="shell",
+            content="HEAD_MARKER " + ("x" * 3000) + " TAIL_ERROR_TOKEN",
+        )
+    ]
+    tail_msgs = build_summary_messages(None, tail_events)
+    assert "HEAD_MARKER" in tail_msgs[1].content
+    assert "TAIL_ERROR_TOKEN" in tail_msgs[1].content
+    assert "省略" in tail_msgs[1].content
 
     # 手动全压后再压一次（无新对话）应返回 None
     after_manual = [

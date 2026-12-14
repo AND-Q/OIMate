@@ -78,7 +78,7 @@ OIMate 严格遵循**自上而下的四层单向依赖架构**（L1 与 L0 相�
 
 ```text
 ┌──────────────────────────────────────────────────────────────────────────────┐
-│  L3  Surface & Ops      cli.py, eval.py, ui/, im/                            │
+│  L3  Surface & Ops      cli.py, eval/, ui/, im/                              │
 │      • Rich + prompt_toolkit 流式终端（Thinking 折叠、流式 Markdown、HITL 审批）  │
 │      • 飞书长连接网关 & 统一常驻服务（oimate serve / oimate service）            │
 │      • 运维与评测：oimate sessions / trace / eval / cron / index              │
@@ -240,7 +240,7 @@ uv run oimate trace [session_id]
 | `oimate resume [session_id]` | 恢复指定或最近一次会话 |
 | `oimate sessions [--all] [--limit N]` | 列出交互、子代理与定时任务会话 |
 | `oimate trace [session_id]` | 回放会话时间线、工具耗时、子代理汇总与 Cache 命中率 |
-| `oimate eval [--task NAME] [--repeat K]` | 在隔离临时工作区运行内置确定性 Benchmark 套件 |
+| `oimate eval [--suite {agent,compaction,all}] [--tasks LIST] [--runs N] [--json-out PATH] [--compare A B]` | 在隔离临时环境运行 12 题端到端 / 压缩召回基准套件或离线 A/B 对比 |
 | `oimate cron {list,status,run,tick,start,pause,resume,remove}` | 管理与执行 `~/.oimate/cron/jobs.toml` 定时任务 |
 | `oimate serve` | 启动统一常驻后台（飞书 IM 长连接网关 + Cron 调度器） |
 | `oimate service {install,uninstall,status}` | 注册或管理 `systemd` / `launchd` 开机自启守护服务 |
@@ -356,7 +356,7 @@ api_key_env = "SILICONFLOW_API_KEY"
 ```text
 src/oimate/
 ├── cli.py                            # L3: 全部 CLI 子命令与默认工具装配
-├── eval.py                           # L3: 5 项确定性任务评测引擎
+├── eval/                             # L3: 12 题端到端评测、上下文压缩召回评测与 A/B 对比
 ├── config.py                         # Pydantic 配置加载与环境变量覆盖
 ├── ui/                               # L3: Rich + prompt_toolkit 终端与流式 Markdown 渲染
 ├── im/                               # L3: 飞书长连接通道、双向审批网关、systemd/launchd 托管

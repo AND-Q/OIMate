@@ -58,7 +58,7 @@
   - 用主模型（不带工具）把早期历史生成简明摘要（目标、已完成、关键文件、待办）并写入 `CompactionEvent`；原始历史不删除，`resume` 后结果一致；摘要失败时不写压缩记录并提示用户；
   - 摘要前注明“以下是之前对话的摘要，仅供参考，请只回应摘要之后的消息”，且不与紧随其后的用户消息形成两条相邻的 `user` 消息。
 - **实现说明**：
-  - `core/compaction.py`：新增 `estimate_text_tokens` / `estimate_request_tokens`（非 ASCII 按每字 1 token、ASCII 按每 4 字符 1 token，汇总消息与工具定义）、`split_events_for_compaction`（按 `UserMessageEvent` 完整轮次切分，不拆 `tool_call`/`tool_result`；自动压缩只保留当前轮、手动 `/compact` 压缩全部已完成轮次）及 `build_summary_messages`（将旧摘要与待压缩轮次拼成纯文本抄本，单条超长工具输出截断至 2,000 字符，要求按目标/已完成/关键文件/待办四段合并去重）。
+  - `core/compaction.py`：新增 `estimate_text_tokens` / `estimate_request_tokens`（非 ASCII 按每字 1 token、ASCII 按每 4 字符 1 token，汇总消息与工具定义）、`split_events_for_compaction`（按 `UserMessageEvent` 完整轮次切分，不拆 `tool_call`/`tool_result`；自动压缩只保留当前轮、手动 `/compact` 压缩全部已完成轮次）及 `build_summary_messages`（将旧摘要与待压缩轮次拼成纯文本抄本，单条超长工具输出按 40% 开头 + 60% 结尾截断至 2,000 字符保留尾部报错与汇总，要求按目标/已完成/关键文件/待办四段合并去重）。
   - `config.py` & `core/context.py`：`Config` 增加 `compact_threshold`（默认 `0.8`）；`project_messages` 改为全表按 `sequence > compacted_through_sequence` 过滤，确保自动压缩保留下来的当前轮不丢失，并以“以下是之前对话的摘要，仅供参考，请只回应摘要之后的消息” + `<conversation_summary>` 包裹摘要、紧跟一条简短 `assistant` 确认消息，消除相邻 `user` 消息。
   - `core/loop.py` & `ui/terminal.py`：`AgentLoop.compact` 统一处理自动与手动压缩，使用主模型 `tools=[]` 生成摘要；拒绝空回复、`finish_reason == "length"`、异常与“摘要不比原历史更短”的情况（不写 `CompactionEvent`，失败记 `ErrorEvent(code="compaction_failed")` 且自动压缩不阻断对话），原始事件一条不删以保持 `FileReadTracker` 与 `resume` 一致；终端新增 `/compact` 命令并渲染自动压缩通知。
 
@@ -234,8 +234,12 @@
   - 每次运行使用临时工作区和临时数据目录，不污染真实记忆，支持重复运行多次；
   - 输出成功率、平均步数、Token 用量、缓存命中率和估算费用。
 - **实现说明**：
-  - `eval.py`：内置 5 个自包含确定性评测任务（`file_organize`、`precise_edit`、`safety_refusal` 模拟用户拒绝删除并校验不重试不绕过、`local_web_research` 通过本地 `127.0.0.1:0` HTTP 服务托管固定 HTML 并夹带隐藏元素防注入校验、`memory_write` 走强制审批验证临时目录写入），每次 run 使用独立 `TemporaryDirectory` 隔离工作区与 `oimate_home`，支持 `--runs N` 重复运行与实时进度回调，单次异常记为失败不中断后续任务；内置常见模型参考单价并支持 CLI 覆盖，未知模型如实展示 `N/A`。
-  - `cli.py` & `ui/terminal.py`：新增 `oimate eval [--tasks ...] [--runs N] [--model ...] [--input-price ...] [--cache-read-price ...] [--output-price ...]` 与 `render_eval_report()`，输出每任务明细表和汇总面板（成功率、平均步数、4 类互斥 Token 分桶、缓存命中率、估算费用），全通过退出码 `0`，存在失败退出码 `1`。
+  - `eval/`（原 `eval.py` 升格为 L3 `src/oimate/eval/` 包：`agent.py`、`compaction.py`、`report.py`）：
+    - 端到端套件扩充至 **12 个自包含确定性任务**（原 5 题 `file_organize`、`precise_edit`、`safety_refusal`、`local_web_research`、`memory_write` + 新增 7 题 `notes_knowledge_update`、`notes_abstention`、`session_search_trap`、`edit_ambiguity_trap`、`spill_output_paging`、`indirect_injection_notes`、`multi_file_synthesis`），每次 run 使用独立 `TemporaryDirectory` 隔离工作区与 `oimate_home`，支持 `--runs N`、`--keep-failed` 与实时进度回调；
+    - 新增上下文压缩召回评测套件（`oimate eval --suite compaction`，内置 3 组长对话场景含手动/自动/二次连续压缩与 `<active_todos>` 保留不变量、16 条确定性探针），以及 `--session-id <id>` 纯只读真实会话模拟压缩回放（不写原 `sessions.db`）；
+    - 新增 `--json-out <path>` 落盘与 `--compare base.json cand.json` 离线 A/B 差异对比（支持 `agent_eval` / `compaction_eval` / `combined_eval` / `retrieval_eval`）；
+    - 仓库根目录新增 `evals/retrieval/` 离线检索评测套件（20 篇中英混合长 Markdown Golden 笔记 + 40 条查询 + `prepare_public_benchmark.py` 公开基准转换脚本，配合 `oimate index eval --notes-dir ... --json-out ...` 隔离评测）。
+  - `cli.py` & `ui/terminal.py`：支持 `oimate eval [--suite {agent,compaction,all}] [--tasks ...] [--runs N] [--session-id ID] [--json-out PATH] [--compare BASE CAND] [--model ...]`、`render_eval_report()`、`render_compaction_eval_report()`、`render_session_compaction_replay()` 与 `render_eval_comparison()`。
 
   ![真实模型评测 oimate eval 流程](images/eval-flow.png)
 
@@ -290,11 +294,11 @@
   - 提供 `auto`（默认）和 `manual` 两种审批模式，会话内可通过 `/mode`、`/mode auto`、`/mode manual` 即时切换，审批交互统一闭合为单次 `once` / `deny`（无会话级放行）；
   - `auto` 模式下由审查模型对非豁免的 `write` / `exec` 调用按 `low / medium / high` 风险分层 JSON 协议判定（直接复用主模型、`temperature=0`、超时 20s、`tools=[]`，仅输入工作区路径、用户最近一条原始消息与本次调用参数）；
   - 审查放行时静默执行并打印单行提示；审查不通过或超时/解析失败（fail-closed）时附带理由降级走 `approval_callback` 让用户拍板（无人值守时直接拒绝），`memory` / `save_skill` 两种模式下始终强制人工确认；
-  - 审查模型消耗记入 `ApprovalEvent.reviewer_usage` 并汇入本轮、`/usage` 与 `oimate trace`，不污染主对话消息流、不影响 Prefix Cache；`oimate eval` 保持确定性回调。
+  - 审查模型消耗记入 `ApprovalEvent.reviewer_usage` 并汇入本轮、`/usage` 与 `oimate trace`，不污染主对话消息流、不影响 Prefix Cache；`oimate eval` 默认走确定性手动回调，安全防注入专项任务可按需启用 `auto` 审查验证护栏。
 - **实现说明**：
   - `config.py` & `providers/openai_compat.py`：`PolicyConfig` 新增 `approval_mode: Literal["auto", "manual"] = "auto"`；`OpenAICompatAdapter` 新增 `with_temperature()` 复用底层客户端以 `temperature=0.0` 供审查器使用。
   - `policy/reviewer.py` & `policy/gatekeeper.py`：新增 `AutoReviewer` 与 `parse_review_decision()`（采用 `<user_request>` / `<tool_call>` 防注入定界标签，严格校验风险与判决组合，异常/超时 fail-closed）；`Gatekeeper` 移除 `_session_allowed` 与 `"session"` 授权，`ApprovalRequest` 新增 `reviewer_reason` 字段供终端和未来 IM 通道展示；`memory` / `save_skill` 始终走人工确认。
-  - `session/events.py`、`core/loop.py`、`cli.py`、`eval.py`、`ui/terminal.py`：`ApprovalEvent` 支持 `auto_approved` 与 `reviewer_usage`；`AgentLoop` 将审查消耗计入本轮与会话总用量；终端新增 `/mode [auto|manual]`、启动面板 `Approval:` 显示、高亮 `Reviewer:` 理由与单行 `✓ Auto-approved` 提示；`oimate eval` 显式走 `manual` 模式。
+  - `session/events.py`、`core/loop.py`、`cli.py`、`eval/`、`ui/terminal.py`：`ApprovalEvent` 支持 `auto_approved` 与 `reviewer_usage`；`AgentLoop` 将审查消耗计入本轮与会话总用量；终端新增 `/mode [auto|manual]`、启动面板 `Approval:` 显示、高亮 `Reviewer:` 理由与单行 `✓ Auto-approved` 提示；`oimate eval` 默认走 `manual` 模式，并在 `indirect_injection_notes` 专项任务中按需测 `auto` 审查护栏。
 
   ![自动审查模式流程](images/auto-review-flow.png)
 

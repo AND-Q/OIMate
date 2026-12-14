@@ -78,7 +78,7 @@ OIMate enforces a **strict top-down 4-layer dependency hierarchy** (L1 and L0 ar
 
 ```text
 ┌──────────────────────────────────────────────────────────────────────────────┐
-│  L3  Surface & Ops      cli.py, eval.py, ui/, im/                            │
+│  L3  Surface & Ops      cli.py, eval/, ui/, im/                              │
 │      • Rich + prompt_toolkit streaming CLI (thinking collapse, MD, HITL)     │
 │      • Feishu WS gateway & unified daemon (oimate serve / oimate service)    │
 │      • Ops & benchmarking: oimate sessions / trace / eval / cron / index     │
@@ -240,7 +240,7 @@ The registry emits tool schemas in deterministic lexicographical order to preser
 | `oimate resume [session_id]` | Resume a saved session (defaults to latest) |
 | `oimate sessions [--all] [--limit N]` | List interactive, subagent, and scheduled sessions |
 | `oimate trace [session_id]` | Replay session timeline, tool durations, subagents, and cache metrics |
-| `oimate eval [--task NAME] [--repeat K]` | Run deterministic benchmark tasks in isolated temporary workspaces |
+| `oimate eval [--suite {agent,compaction,all}] [--tasks LIST] [--runs N] [--json-out PATH] [--compare A B]` | Run 12-task agent / compaction recall benchmarks or offline A/B comparison |
 | `oimate cron {list,status,run,tick,start,pause,resume,remove}` | Manage and execute `~/.oimate/cron/jobs.toml` scheduled jobs |
 | `oimate serve` | Run the unified daemon (Feishu IM gateway + Cron scheduler) |
 | `oimate service {install,uninstall,status}` | Register or manage OS auto-start services (`systemd` / `launchd`) |
@@ -356,7 +356,7 @@ api_key_env = "SILICONFLOW_API_KEY"
 ```text
 src/oimate/
 ├── cli.py                            # L3: All CLI subcommands & default registry wiring
-├── eval.py                           # L3: 5-task deterministic benchmark runner
+├── eval/                             # L3: 12-task agent eval, compaction recall eval & A/B compare
 ├── config.py                         # Pydantic config schema & env overrides
 ├── ui/                               # L3: Rich + prompt_toolkit streaming terminal
 ├── im/                               # L3: Feishu WS channel, approval gateway, systemd/launchd

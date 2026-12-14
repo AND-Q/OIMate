@@ -143,11 +143,15 @@ def split_events_for_compaction(
 
 
 def _clip_tool_output(content: str, max_chars: int = SUMMARY_TRANSCRIPT_TOOL_MAX_CHARS) -> str:
-    """抄本中单条超长工具输出做截断，避免摘要请求本身撑爆上下文窗口"""
+    """抄本中单条超长工具输出按 40% 开头 + 60% 结尾截断，保留尾部报错与测试汇总"""
     if len(content) <= max_chars:
         return content
-    omitted = len(content) - max_chars
-    return f"{content[:max_chars]}\n... [省略 {omitted} 字符]"
+    head_len = int(max_chars * 0.4)
+    tail_len = max_chars - head_len
+    omitted = len(content) - head_len - tail_len
+    if tail_len <= 0:
+        return f"{content[:head_len]}\n... [省略 {omitted} 字符]"
+    return f"{content[:head_len]}\n... [省略 {omitted} 字符] ...\n{content[-tail_len:]}"
 
 
 def build_summary_messages(

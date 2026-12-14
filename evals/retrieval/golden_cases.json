@@ -1,0 +1,166 @@
+[
+  {
+    "query": "Preserved Thinking reasoning_content 缓存命中率",
+    "expected": ["engineering/kv-prefix-cache.md"]
+  },
+  {
+    "query": "为什么工具列表要在会话启动时按字典序冻结",
+    "expected": ["engineering/kv-prefix-cache.md"]
+  },
+  {
+    "query": "SQLite 开启 WAL 模式推荐哪几个 PRAGMA",
+    "expected": ["engineering/sqlite-wal-concurrency.md"]
+  },
+  {
+    "query": "fcntl.flock O_CLOEXEC 防止子进程继承文件锁",
+    "expected": ["engineering/sqlite-wal-concurrency.md"]
+  },
+  {
+    "query": "多进程同时写同一个会话报错 database is locked 怎么排查",
+    "expected": ["engineering/sqlite-wal-concurrency.md"]
+  },
+  {
+    "query": "飞书长连接不用公网域名 10009 权限不足怎么解决",
+    "expected": ["engineering/feishu-bot-gateway.md"]
+  },
+  {
+    "query": "手机弱网点不了审批卡片按钮怎么快速确认",
+    "expected": ["engineering/feishu-bot-gateway.md"]
+  },
+  {
+    "query": "systemd RestartPreventExitStatus 78 阻止重启风暴",
+    "expected": ["engineering/daemon-service-ops.md"]
+  },
+  {
+    "query": "macOS launchd 怎么避免缺少密钥时无限重启",
+    "expected": ["engineering/daemon-service-ops.md"]
+  },
+  {
+    "query": "常驻后台服务的 API Key 存在哪个文件权限是多少",
+    "expected": ["engineering/daemon-service-ops.md"]
+  },
+  {
+    "query": "RRF 倒数排名融合公式和默认权重 rrf_k",
+    "expected": ["engineering/hybrid-retrieval-design.md"]
+  },
+  {
+    "query": "不用 FAISS 怎么在 Python 里快速算向量余弦相似度",
+    "expected": ["engineering/hybrid-retrieval-design.md"]
+  },
+  {
+    "query": "Markdown 笔记切块长度 重叠和面包屑前缀规则",
+    "expected": ["engineering/hybrid-retrieval-design.md"]
+  },
+  {
+    "query": "项目 Alpha 本地开发端口是多少",
+    "expected": ["projects/alpha-frontend.md"]
+  },
+  {
+    "query": "项目 Alpha 生产环境变量 VITE_API_ORIGIN 与 Sentry",
+    "expected": ["projects/alpha-frontend.md"]
+  },
+  {
+    "query": "项目 Beta 本地开发端口和 Prometheus 指标端口",
+    "expected": ["projects/beta-risk-engine.md"]
+  },
+  {
+    "query": "项目 Beta P99 延迟告警阈值与 Kubernetes HPA",
+    "expected": ["projects/beta-risk-engine.md"]
+  },
+  {
+    "query": "项目 Gamma 本地开发端口 Airflow 8088",
+    "expected": ["projects/gamma-etl.md"]
+  },
+  {
+    "query": "项目 Gamma 离线数仓 Parquet 写到哪个 S3 目录内存限制多少",
+    "expected": ["projects/gamma-etl.md"]
+  },
+  {
+    "query": "在 projects 目录查 Vault 注入 Redis 与 Kafka 环境变量",
+    "expected": ["projects/beta-risk-engine.md"],
+    "path_prefix": "projects/"
+  },
+  {
+    "query": "web_fetch 拦截阿里云元数据 100.64.0.0/10 SSRF",
+    "expected": ["engineering/ssrf-and-proxy-security.md"]
+  },
+  {
+    "query": "Clash Surge fake-ip 198.18.0.0/15 被拦截怎么放行",
+    "expected": ["engineering/ssrf-and-proxy-security.md"]
+  },
+  {
+    "query": "uv.lock 合并分支冲突怎么处理不要手动改",
+    "expected": ["engineering/python-uv-tooling.md"]
+  },
+  {
+    "query": "如何用 uv 把本地命令行工具全局安装且支持可编辑升级",
+    "expected": ["engineering/python-uv-tooling.md"]
+  },
+  {
+    "query": "docker stop 卡 10 秒才退出 PID 1 吞掉 SIGTERM",
+    "expected": ["engineering/docker-troubleshooting.md"]
+  },
+  {
+    "query": "容器镜像瘦身多阶段构建和清理构建缓存",
+    "expected": ["engineering/docker-troubleshooting.md"]
+  },
+  {
+    "query": "git bisect 自动运行 pytest 二分定位回归提交",
+    "expected": ["engineering/git-workflow-tips.md"]
+  },
+  {
+    "query": "同一仓库怎么不 stash 同时跑两个分支的 A/B 对比实验",
+    "expected": ["engineering/git-workflow-tips.md"]
+  },
+  {
+    "query": "为什么移除了本会话总是允许改用 AutoReviewer 自动审查",
+    "expected": ["meetings/adr-004-approval-policy.md"]
+  },
+  {
+    "query": "哪些高风险操作在 auto 模式下也必须强制人工确认",
+    "expected": ["meetings/adr-004-approval-policy.md"]
+  },
+  {
+    "query": "应用日志本地保留几天对象存储冷备多久",
+    "expected": ["meetings/q3-platform-retro.md"]
+  },
+  {
+    "query": "state.json 防止断电损坏怎么原子写入以及 Cron 超时上限",
+    "expected": ["meetings/q3-platform-retro.md"]
+  },
+  {
+    "query": "LSM-Tree 与 B-Tree 读写权衡以及布隆过滤器作用",
+    "expected": ["reading/ddia-storage-engines.md"]
+  },
+  {
+    "query": "网页 display:none 和伪造 </untrusted_content> 闭合标签怎么防",
+    "expected": ["engineering/prompt-injection-defense.md"]
+  },
+  {
+    "query": "家庭 TrueNAS RAID-Z1 断电 UPS 和 restic 异地加密备份",
+    "expected": ["life/home-nas-backup.md"]
+  },
+  {
+    "query": "去京都关西机场坐什么车以及西瓜卡 Apple Pay 住宿安排",
+    "expected": ["life/kyoto-travel-plan.md"]
+  },
+  {
+    "query": "耶加雪菲手冲 C40 研磨度 粉水比 水温和三段注水",
+    "expected": ["life/pour-over-coffee.md"]
+  },
+  {
+    "query": "家里自来水 TDS 太高冲浅烘咖啡发闷怎么调水质",
+    "expected": ["life/pour-over-coffee.md"]
+  },
+  {
+    "query": "体检维生素 D 偏低补多少 IU 以及尿酸和 Zone 2 跑步心率",
+    "expected": ["life/annual-health-log.md"]
+  },
+  {
+    "query": "在防注入与安全方面有哪些防御措施与审批底线",
+    "expected": [
+      "engineering/prompt-injection-defense.md",
+      "meetings/adr-004-approval-policy.md"
+    ]
+  }
+]

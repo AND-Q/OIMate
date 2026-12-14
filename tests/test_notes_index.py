@@ -558,3 +558,125 @@ async def test_offline_retrieval_eval_metrics_and_cli(
     assert "cache.md" in out
     assert "[lines 1-2 | 缓存]" in out
     assert "Notes Retrieval Eval" in out
+
+
+async def test_index_eval_isolated_notes_dir_jsonl_json_out_and_public_converters(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """验证 --notes-dir 隔离评测不污染真实索引、JSONL 支持、--json-out 及公开基准转换脚本"""
+    import importlib.util
+
+    # 1) --notes-dir 隔离评测 + JSONL 数据集 + --json-out
+    home = tmp_path / ".oimate"
+    home.mkdir()
+    isolated_notes = tmp_path / "external_notes"
+    isolated_notes.mkdir()
+    (isolated_notes / "alpha.md").write_text("# Alpha\nPort 5173 dev server.\n", encoding="utf-8")
+    (isolated_notes / "beta.md").write_text("# Beta\nPort 9091 gRPC service.\n", encoding="utf-8")
+
+    jsonl_dataset = tmp_path / "cases.jsonl"
+    jsonl_dataset.write_text(
+        '{"query": "Alpha 5173", "expected": ["alpha.md"]}\n'
+        '{"query": "Beta gRPC 9091", "expected": ["beta.md"]}\n',
+        encoding="utf-8",
+    )
+    json_out = tmp_path / "reports" / "retrieval.json"
+
+    monkeypatch.setenv("OIMATE_HOME", str(home))
+    exit_code = await _run_async(
+        parse_args(
+            [
+                "index",
+                "eval",
+                str(jsonl_dataset),
+                "--notes-dir",
+                str(isolated_notes),
+                "--modes",
+                "fts",
+                "--json-out",
+                str(json_out),
+            ]
+        )
+    )
+    assert exit_code == 0
+    # 真实 ~/.oimate/index 不应被创建或修改
+    assert not (home / "index" / "notes_index.db").exists()
+    payload = json.loads(json_out.read_text(encoding="utf-8"))
+    assert payload["kind"] == "retrieval_eval"
+    assert payload["cases"] == 2
+    assert payload["summaries"][0]["recall_at_k"] == pytest.approx(1.0)
+
+    # 2) 验证仓库内置 Golden Set 完整可加载
+    repo_root = Path(__file__).resolve().parent.parent
+    golden_cases = repo_root / "evals" / "retrieval" / "golden_cases.json"
+    golden_notes = repo_root / "evals" / "retrieval" / "golden_notes"
+    assert len(load_eval_cases(golden_cases)) == 40
+    assert len(list(golden_notes.rglob("*.md"))) == 20
+
+    # 3) 验证公开基准转换脚本（LongMemEval 与 BEIR/C-MTEB 格式）
+    script_path = repo_root / "evals" / "retrieval" / "prepare_public_benchmark.py"
+    spec = importlib.util.spec_from_file_location("prepare_public_benchmark", script_path)
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+
+    # LongMemEval 样本（含 1 条正常题 + 1 条 _abs 拒答题）
+    lm_raw = tmp_path / "longmemeval_sample.json"
+    lm_raw.write_text(
+        json.dumps(
+            [
+                {
+                    "question_id": "q1",
+                    "question_type": "knowledge-update",
+                    "question": "Where did I move?",
+                    "answer_session_ids": ["sess_2"],
+                    "haystack_session_ids": ["sess_1", "sess_2"],
+                    "haystack_dates": ["2026-01-01", "2026-05-01"],
+                    "haystack_sessions": [
+                        [{"role": "user", "content": "I live in Chicago."}],
+                        [{"role": "user", "content": "I moved to Austin last month."}],
+                    ],
+                },
+                {
+                    "question_id": "q2_abs",
+                    "question_type": "single-session-user",
+                    "question": "What is my cat's name?",
+                    "answer_session_ids": [],
+                    "haystack_session_ids": ["sess_1"],
+                    "haystack_sessions": [[{"role": "user", "content": "Hello."}]],
+                },
+            ]
+        ),
+        encoding="utf-8",
+    )
+    lm_out = tmp_path / "lm_out"
+    lm_stats = mod.convert_longmemeval(lm_raw, lm_out, max_queries=10, seed=42)
+    assert lm_stats == {"queries": 1, "notes": 2, "skipped_abstention": 1}
+    assert (lm_out / "notes" / "sess_2.md").is_file()
+    lm_cases = load_eval_cases(lm_out / "cases.json")
+    assert lm_cases[0].expected == ("sess_2.md",)
+
+    # BEIR / C-MTEB 样本
+    beir_in = tmp_path / "beir_in"
+    (beir_in / "qrels").mkdir(parents=True)
+    (beir_in / "corpus.jsonl").write_text(
+        '{"_id": "d1", "title": "缓存优化", "text": "Prefix Cache 字节级稳定"}\n'
+        '{"_id": "d2", "title": "无关文档", "text": "今日天气晴朗"}\n',
+        encoding="utf-8",
+    )
+    (beir_in / "queries.jsonl").write_text(
+        '{"_id": "q1", "text": "如何保持前缀缓存稳定"}\n',
+        encoding="utf-8",
+    )
+    (beir_in / "qrels" / "test.tsv").write_text(
+        "query-id\tcorpus-id\tscore\nq1\td1\t1\n",
+        encoding="utf-8",
+    )
+    beir_out = tmp_path / "beir_out"
+    beir_stats = mod.convert_beir_format(beir_in, beir_out, max_queries=5, max_docs=10, seed=42)
+    assert beir_stats == {"queries": 1, "notes": 2}
+    assert load_eval_cases(beir_out / "cases.json")[0].expected == ("d1.md",)
+
+    # 验证超长同名截断防冲突：两个前 120 字符相同的 ID 必须生成不同文件名
+    prefix = "session_" + ("a" * 120)
+    assert mod._safe_filename(prefix + "_1") != mod._safe_filename(prefix + "_2")
