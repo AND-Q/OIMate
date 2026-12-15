@@ -1,0 +1,64 @@
+{
+  "kind": "retrieval_eval",
+  "dataset": "evals/retrieval/golden_cases.json",
+  "k": 5,
+  "cases": 40,
+  "notes_dirs": [
+    "evals/retrieval/golden_notes"
+  ],
+  "modes": [
+    "fts",
+    "vector",
+    "hybrid",
+    "hybrid+rerank"
+  ],
+  "retrieval_config": {
+    "fts_weight": 0.5,
+    "vector_weight": 0.5,
+    "rrf_k": 10,
+    "embedding_model": "qwen3.7-text-embedding",
+    "rerank_model": "qwen3.7-text-rerank"
+  },
+  "summaries": [
+    {
+      "mode": "fts",
+      "cases": 40,
+      "k": 5,
+      "hit_rate": 0.875,
+      "recall_at_k": 0.875,
+      "mrr": 0.85625,
+      "ndcg_at_k": 0.8607669139518348,
+      "avg_latency_ms": 1.0331374884117395
+    },
+    {
+      "mode": "vector",
+      "cases": 40,
+      "k": 5,
+      "hit_rate": 1.0,
+      "recall_at_k": 1.0,
+      "mrr": 1.0,
+      "ndcg_at_k": 1.0,
+      "avg_latency_ms": 888.0357351154089
+    },
+    {
+      "mode": "hybrid",
+      "cases": 40,
+      "k": 5,
+      "hit_rate": 1.0,
+      "recall_at_k": 1.0,
+      "mrr": 0.9875,
+      "ndcg_at_k": 0.9907732438392864,
+      "avg_latency_ms": 848.3485378674231
+    },
+    {
+      "mode": "hybrid+rerank",
+      "cases": 40,
+      "k": 5,
+      "hit_rate": 1.0,
+      "recall_at_k": 1.0,
+      "mrr": 1.0,
+      "ndcg_at_k": 1.0,
+      "avg_latency_ms": 1899.1366986592766
+    }
+  ]
+}
