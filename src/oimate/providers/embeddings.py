@@ -231,7 +231,11 @@ class OpenAICompatRerankAdapter:
         if self._api_key:
             headers["Authorization"] = f"Bearer {self._api_key}"
 
-        url = f"{self._base_url}/rerank"
+        url = (
+            self._base_url
+            if self._base_url.endswith(("/rerank", "/reranks"))
+            else f"{self._base_url}/rerank"
+        )
         try:
             async with httpx.AsyncClient(
                 timeout=self._timeout_s,

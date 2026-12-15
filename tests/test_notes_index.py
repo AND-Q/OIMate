@@ -205,6 +205,26 @@ async def test_openai_compat_embedding_and_rerank_adapters() -> None:
     assert [i.index for i in items] == [1, 0]
     assert captured_headers[1].get("authorization") == "Bearer sk-rr"
 
+    # 当 base_url 显式以 /reranks 结尾（如阿里云 DashScope 兼容端点）时，不再重复拼接 /rerank
+    captured_urls: list[str] = []
+
+    def _reranks_handler(request: httpx.Request) -> httpx.Response:
+        captured_urls.append(str(request.url))
+        return httpx.Response(
+            200,
+            json={"results": [{"index": 1, "relevance_score": 0.9}]},
+        )
+
+    rr_plural = OpenAICompatRerankAdapter(
+        base_url="https://example.maas.aliyuncs.com/compatible-api/v1/reranks",
+        model="qwen3.7-text-rerank",
+        api_key="sk-ali",
+        transport=httpx.MockTransport(_reranks_handler),
+    )
+    plural_items = await rr_plural.rerank("query", ["doc0", "doc1"], top_n=1)
+    assert [i.index for i in plural_items] == [1]
+    assert captured_urls == ["https://example.maas.aliyuncs.com/compatible-api/v1/reranks"]
+
     err_transport = httpx.MockTransport(lambda _: httpx.Response(502, text="bad gateway"))
     bad_emb = OpenAICompatEmbeddingAdapter(
         base_url="https://api.example.com/v1",
