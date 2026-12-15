@@ -16,7 +16,7 @@ import pytest
 from rich.console import Console
 
 from oimate import cli
-from oimate.config import Config, FeishuConfig, ImConfig, PolicyConfig, load_config
+from oimate.config import Config, DaemonConfig, FeishuConfig, ImConfig, PolicyConfig, load_config
 from oimate.core.cron import CronJobConfig, CronManageTool, create_cron_job
 from oimate.im.feishu import (
     FeishuChannel,
@@ -214,11 +214,13 @@ def _make_config(
         model="test-model",
         api_key_env="OIMATE_TEST_API_KEY",
         policy=PolicyConfig(approval_mode=approval_mode),  # type: ignore[arg-type]
-        im=ImConfig(
+        daemon=DaemonConfig(
             workspace=str(tmp_path / "ws"),
-            approval_timeout_s=approval_timeout_s,
             use_mcp=True,
             enable_cron=True,
+        ),
+        im=ImConfig(
+            approval_timeout_s=approval_timeout_s,
             feishu=FeishuConfig(
                 enabled=True,
                 domain="feishu",
@@ -235,16 +237,18 @@ def test_im_config_loading_and_secret_resolution(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """config.toml 的 [im] 与 [im.feishu] 应正确解析，密钥严格从环境变量读取"""
+    """config.toml 的 [daemon]、[im] 与 [im.feishu] 应正确解析，密钥严格从环境变量读取"""
     home = tmp_path / ".oimate"
     home.mkdir()
     (home / "config.toml").write_text(
         """
-[im]
+[daemon]
 workspace = "~/my-ws"
-approval_timeout_s = 120
 use_mcp = false
 enable_cron = true
+
+[im]
+approval_timeout_s = 120
 
 [im.feishu]
 enabled = true
@@ -261,7 +265,9 @@ notify_chat_id = "oc_999"
     monkeypatch.delenv("OIMATE_FEISHU_DOMAIN", raising=False)
 
     cfg = load_config(oimate_home=home)
-    assert cfg.im.use_mcp is False
+    assert cfg.daemon.resolved_workspace() == (Path.home() / "my-ws").resolve()
+    assert cfg.daemon.use_mcp is False
+    assert cfg.daemon.enable_cron is True
     assert cfg.im.approval_timeout_s == 120
     assert cfg.im.feishu.enabled is True
     assert cfg.im.feishu.domain == "lark"

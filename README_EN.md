@@ -289,12 +289,22 @@ args = ["-y", "@modelcontextprotocol/server-filesystem", "/path/to/dir"]
 enabled = true
 env_from = []                     # Pass secret env vars by name into MCP process
 
-# Optional: Feishu/Lark IM channel & unified daemon (export FEISHU_APP_SECRET=...)
-[im]
+# Optional: Unified daemon shared settings (oimate serve / oimate.service)
+[daemon]
 workspace = "~"
-approval_timeout_s = 180
-use_mcp = true
 enable_cron = true
+use_mcp = true
+
+# Optional: FastAPI HTTP+SSE gateway (export OIMATE_API_TOKEN=...)
+[api]
+enabled = false
+host = "127.0.0.1"
+port = 8765
+token_env = "OIMATE_API_TOKEN"
+
+# Optional: Feishu/Lark IM channel (export FEISHU_APP_SECRET=...)
+[im]
+approval_timeout_s = 180
 
 [im.feishu]
 enabled = false

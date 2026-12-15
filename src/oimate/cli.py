@@ -883,12 +883,12 @@ async def _run_serve_command(args: argparse.Namespace, console: Console) -> int:
 
     enable_im = (not args.no_im) and config.im.feishu.enabled
     enable_api = (not args.no_api) and config.api.enabled
-    enable_cron = (not args.no_cron) and config.im.enable_cron
-    use_mcp = (not args.no_mcp) and config.im.use_mcp
+    enable_cron = (not args.no_cron) and config.daemon.enable_cron
+    use_mcp = (not args.no_mcp) and config.daemon.use_mcp
     workspace = (
         args.workspace.expanduser().resolve()
         if args.workspace is not None
-        else config.im.resolved_workspace()
+        else config.daemon.resolved_workspace()
     )
 
     if not args.no_im and not config.im.feishu.enabled and not enable_api:

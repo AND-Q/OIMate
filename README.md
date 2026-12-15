@@ -289,12 +289,22 @@ args = ["-y", "@modelcontextprotocol/server-filesystem", "/path/to/dir"]
 enabled = true
 env_from = []                     # 按变量名从当前环境透传密钥
 
-# 可选：飞书 IM 通道与统一常驻服务（export FEISHU_APP_SECRET=...）
-[im]
+# 可选：统一常驻后台服务公共配置（oimate serve / oimate.service）
+[daemon]
 workspace = "~"
-approval_timeout_s = 180
-use_mcp = true
 enable_cron = true
+use_mcp = true
+
+# 可选：FastAPI HTTP+SSE 远程网关（export OIMATE_API_TOKEN=...）
+[api]
+enabled = false
+host = "127.0.0.1"
+port = 8765
+token_env = "OIMATE_API_TOKEN"
+
+# 可选：飞书 IM 通道（export FEISHU_APP_SECRET=...）
+[im]
+approval_timeout_s = 180
 
 [im.feishu]
 enabled = false

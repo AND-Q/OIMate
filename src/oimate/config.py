@@ -129,14 +129,12 @@ class FeishuConfig(BaseModel):
         return secret
 
 
-class ImConfig(BaseModel):
-    """IM 通道与统一常驻服务的运行配置"""
+class DaemonConfig(BaseModel):
+    """统一常驻后台服务（oimate serve / oimate.service）的公共运行配置"""
 
     workspace: str = "~"
-    approval_timeout_s: int = Field(default=180, ge=10, le=3600)
-    use_mcp: bool = True
     enable_cron: bool = True
-    feishu: FeishuConfig = Field(default_factory=FeishuConfig)
+    use_mcp: bool = True
 
     @field_validator("workspace")
     @classmethod
@@ -145,8 +143,15 @@ class ImConfig(BaseModel):
         return cleaned or "~"
 
     def resolved_workspace(self) -> Path:
-        """返回展开用户主目录并规范化后的 IM 默认工作区路径"""
+        """返回展开用户主目录并规范化后的后台默认工作区路径"""
         return Path(self.workspace).expanduser().resolve()
+
+
+class ImConfig(BaseModel):
+    """IM 通道配置（飞书等即时通讯接入参数）"""
+
+    approval_timeout_s: int = Field(default=180, ge=10, le=3600)
+    feishu: FeishuConfig = Field(default_factory=FeishuConfig)
 
 
 class ApiConfig(BaseModel):
@@ -286,6 +291,7 @@ class Config(BaseModel):
     policy: PolicyConfig = Field(default_factory=PolicyConfig)
     web_search: WebSearchConfig = Field(default_factory=WebSearchConfig)
     mcp_servers: dict[str, McpServerConfig] = Field(default_factory=dict)
+    daemon: DaemonConfig = Field(default_factory=DaemonConfig)
     im: ImConfig = Field(default_factory=ImConfig)
     api: ApiConfig = Field(default_factory=ApiConfig)
     retrieval: RetrievalConfig = Field(default_factory=RetrievalConfig)
@@ -447,6 +453,9 @@ def load_config(
         mcp_tbl = raw_toml.get("mcp")
         if isinstance(mcp_tbl, dict) and "servers" in mcp_tbl:
             data["mcp_servers"] = mcp_tbl["servers"]
+        daemon_tbl = raw_toml.get("daemon")
+        if isinstance(daemon_tbl, dict):
+            data["daemon"] = daemon_tbl
         im_tbl = raw_toml.get("im")
         if isinstance(im_tbl, dict):
             data["im"] = im_tbl
