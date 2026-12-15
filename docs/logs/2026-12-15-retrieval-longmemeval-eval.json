@@ -1,0 +1,64 @@
+{
+  "kind": "retrieval_eval",
+  "dataset": "longmemeval_s_cleaned (20 sampled non-abstention queries, seed=42)",
+  "k": 5,
+  "cases": 20,
+  "notes_dirs": [
+    "longmemeval_s_150_sessions_3714_chunks"
+  ],
+  "modes": [
+    "fts",
+    "vector",
+    "hybrid",
+    "hybrid+rerank"
+  ],
+  "retrieval_config": {
+    "fts_weight": 0.5,
+    "vector_weight": 0.5,
+    "rrf_k": 10,
+    "embedding_model": "qwen3.7-text-embedding",
+    "rerank_model": "qwen3.7-text-rerank"
+  },
+  "summaries": [
+    {
+      "mode": "fts",
+      "cases": 20,
+      "k": 5,
+      "hit_rate": 0.9,
+      "recall_at_k": 0.8166666666666668,
+      "mrr": 0.8,
+      "ndcg_at_k": 0.768319650796127,
+      "avg_latency_ms": 9.23961573280394
+    },
+    {
+      "mode": "vector",
+      "cases": 20,
+      "k": 5,
+      "hit_rate": 0.95,
+      "recall_at_k": 0.95,
+      "mrr": 0.8541666666666667,
+      "ndcg_at_k": 0.8752006279279076,
+      "avg_latency_ms": 896.3403527392074
+    },
+    {
+      "mode": "hybrid",
+      "cases": 20,
+      "k": 5,
+      "hit_rate": 0.95,
+      "recall_at_k": 0.95,
+      "mrr": 0.8666666666666666,
+      "ndcg_at_k": 0.8792683210570079,
+      "avg_latency_ms": 910.6846194714308
+    },
+    {
+      "mode": "hybrid+rerank",
+      "cases": 20,
+      "k": 5,
+      "hit_rate": 0.95,
+      "recall_at_k": 0.95,
+      "mrr": 0.9,
+      "ndcg_at_k": 0.9114663745316042,
+      "avg_latency_ms": 1919.5635677548125
+    }
+  ]
+}
