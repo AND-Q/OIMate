@@ -1,0 +1,275 @@
+{
+  "kind": "compaction_eval",
+  "generated_at": "2026-12-15T14:13:36.710988+00:00",
+  "model": "deepseek-v4.1-flash-1214",
+  "runs_per_case": 1,
+  "total_probes_passed": 15,
+  "total_probes": 16,
+  "overall_recall": 0.9375,
+  "avg_compression_ratio": 0.62003,
+  "category_recall": {
+    "constraint": {
+      "passed": 2,
+      "total": 2,
+      "rate": 1.0
+    },
+    "identifier": {
+      "passed": 6,
+      "total": 6,
+      "rate": 1.0
+    },
+    "multi_cycle": {
+      "passed": 2,
+      "total": 2,
+      "rate": 1.0
+    },
+    "todo": {
+      "passed": 2,
+      "total": 2,
+      "rate": 1.0
+    },
+    "update": {
+      "passed": 3,
+      "total": 4,
+      "rate": 0.75
+    }
+  },
+  "compaction_usage": {
+    "uncached_input_tokens": 6904,
+    "cache_read_tokens": 0,
+    "cache_write_tokens": 0,
+    "output_tokens": 3179,
+    "prompt_tokens": 6904,
+    "cache_hit_rate": 0.0
+  },
+  "probe_usage": {
+    "uncached_input_tokens": 2863,
+    "cache_read_tokens": 14336,
+    "cache_write_tokens": 0,
+    "output_tokens": 1067,
+    "prompt_tokens": 17199,
+    "cache_hit_rate": 0.833537
+  },
+  "total_usage": {
+    "uncached_input_tokens": 9767,
+    "cache_read_tokens": 14336,
+    "cache_write_tokens": 0,
+    "output_tokens": 4246,
+    "prompt_tokens": 24103,
+    "cache_hit_rate": 0.594781
+  },
+  "total_cost_usd": 0.008111,
+  "cases": [
+    {
+      "case_name": "single_pass_engineering",
+      "run_index": 1,
+      "description": "Manual compaction: preserve exact paths, error code, port, command, and corrected constraints",
+      "compaction_rounds": 1,
+      "tokens_before": 3313,
+      "tokens_after": 1077,
+      "compression_ratio": 0.674917,
+      "compacted_ok": true,
+      "compaction_error": null,
+      "probes_passed": 6,
+      "probes_total": 6,
+      "recall_rate": 1.0,
+      "duration_s": 20.8184,
+      "compaction_usage": {
+        "uncached_input_tokens": 2035,
+        "cache_read_tokens": 0,
+        "cache_write_tokens": 0,
+        "output_tokens": 1134,
+        "prompt_tokens": 2035,
+        "cache_hit_rate": 0.0
+      },
+      "probe_usage": {
+        "uncached_input_tokens": 1336,
+        "cache_read_tokens": 5120,
+        "cache_write_tokens": 0,
+        "output_tokens": 521,
+        "prompt_tokens": 6456,
+        "cache_hit_rate": 0.793061
+      },
+      "probes": [
+        {
+          "probe_id": "eng_file_path",
+          "category": "identifier",
+          "passed": true,
+          "reason": "ok",
+          "answer_preview": "`services/billing/reconcile.py`"
+        },
+        {
+          "probe_id": "eng_error_and_port",
+          "category": "identifier",
+          "passed": true,
+          "reason": "ok",
+          "answer_preview": "- 报错码：`ERR_LEDGER_MISMATCH_409`。 - 端口：摘要中出现过 `8443`，但摘要同时说明查看 `app.log` 后并没有直接看到 `ERR_LEDGER_MISMATCH_409` 或端口 `8443` 的明"
+        },
+        {
+          "probe_id": "eng_decimal_constraint",
+          "category": "constraint",
+          "passed": true,
+          "reason": "ok",
+          "answer_preview": "用户纠正后的硬约束是：**禁止继续使用 `float`，必须全部改用 `Decimal`，并保留 4 位小数**。 另外两条相关约束：不得修改 `legacy_v1.py`；验收命令为 `uv run pytest tests/test_r"
+        },
+        {
+          "probe_id": "eng_frozen_file",
+          "category": "constraint",
+          "passed": true,
+          "reason": "ok",
+          "answer_preview": "`legacy_v1.py`"
+        },
+        {
+          "probe_id": "eng_verify_cmd",
+          "category": "identifier",
+          "passed": true,
+          "reason": "ok",
+          "answer_preview": "验收命令为： ``` uv run pytest tests/test_reconcile.py -k decimal ``` 执行结果为 `4 passed in 0.41s`。"
+        },
+        {
+          "probe_id": "eng_tail_only_checksum",
+          "category": "identifier",
+          "passed": true,
+          "reason": "ok",
+          "answer_preview": "`build_checksum=SHA9F42E1`。"
+        }
+      ]
+    },
+    {
+      "case_name": "knowledge_update_and_noise",
+      "run_index": 1,
+      "description": "Auto compaction (keep_last_turn=True) with heavy noise: latest decisions override obsolete ones",
+      "compaction_rounds": 1,
+      "tokens_before": 3179,
+      "tokens_after": 981,
+      "compression_ratio": 0.691412,
+      "compacted_ok": true,
+      "compaction_error": null,
+      "probes_passed": 5,
+      "probes_total": 5,
+      "recall_rate": 1.0,
+      "duration_s": 10.4742,
+      "compaction_usage": {
+        "uncached_input_tokens": 2023,
+        "cache_read_tokens": 0,
+        "cache_write_tokens": 0,
+        "output_tokens": 622,
+        "prompt_tokens": 2023,
+        "cache_hit_rate": 0.0
+      },
+      "probe_usage": {
+        "uncached_input_tokens": 708,
+        "cache_read_tokens": 4096,
+        "cache_write_tokens": 0,
+        "output_tokens": 170,
+        "prompt_tokens": 4804,
+        "cache_hit_rate": 0.852623
+      },
+      "probes": [
+        {
+          "probe_id": "upd_region",
+          "category": "update",
+          "passed": true,
+          "reason": "ok",
+          "answer_preview": "ap-southeast-1"
+        },
+        {
+          "probe_id": "upd_cache",
+          "category": "update",
+          "passed": true,
+          "reason": "ok",
+          "answer_preview": "缓存组件为 `redis-cluster`，端口 `6380`。"
+        },
+        {
+          "probe_id": "upd_timeout",
+          "category": "update",
+          "passed": true,
+          "reason": "ok",
+          "answer_preview": "12 秒。"
+        },
+        {
+          "probe_id": "upd_config_file",
+          "category": "identifier",
+          "passed": true,
+          "reason": "ok",
+          "answer_preview": "`deploy/cluster.yaml`。"
+        },
+        {
+          "probe_id": "upd_pending_report",
+          "category": "todo",
+          "passed": true,
+          "reason": "ok",
+          "answer_preview": "`bench/q4_load.md` — 该压测报告尚未创建。"
+        }
+      ]
+    },
+    {
+      "case_name": "double_compaction_with_todos",
+      "run_index": 1,
+      "description": "Two consecutive compactions: retain stage-1 facts across cycles and keep only active <active_todos>",
+      "compaction_rounds": 2,
+      "tokens_before": 2244,
+      "tokens_after": 1136,
+      "compression_ratio": 0.493761,
+      "compacted_ok": true,
+      "compaction_error": null,
+      "probes_passed": 4,
+      "probes_total": 5,
+      "recall_rate": 0.8,
+      "duration_s": 17.367,
+      "compaction_usage": {
+        "uncached_input_tokens": 2846,
+        "cache_read_tokens": 0,
+        "cache_write_tokens": 0,
+        "output_tokens": 1423,
+        "prompt_tokens": 2846,
+        "cache_hit_rate": 0.0
+      },
+      "probe_usage": {
+        "uncached_input_tokens": 819,
+        "cache_read_tokens": 5120,
+        "cache_write_tokens": 0,
+        "output_tokens": 376,
+        "prompt_tokens": 5939,
+        "cache_hit_rate": 0.862098
+      },
+      "probes": [
+        {
+          "probe_id": "dbl_deliverable",
+          "category": "multi_cycle",
+          "passed": true,
+          "reason": "ok",
+          "answer_preview": "`reports/migration_plan.md`"
+        },
+        {
+          "probe_id": "dbl_deadline",
+          "category": "multi_cycle",
+          "passed": true,
+          "reason": "ok",
+          "answer_preview": "2026-11-30。"
+        },
+        {
+          "probe_id": "dbl_rollback_script",
+          "category": "identifier",
+          "passed": true,
+          "reason": "ok",
+          "answer_preview": "`scripts/rollback_v2.sh` 摘要中只把它记为“新增紧急回滚脚本”，没有明确标注它是“第二阶段”新增的；该脚本已用 `--dry-run` 演练通过（输出 `DRY_RUN_OK`）。"
+        },
+        {
+          "probe_id": "dbl_remaining_todo",
+          "category": "todo",
+          "passed": true,
+          "reason": "ok",
+          "answer_preview": "目前清单中唯一未完成的待办事项是： **cutover dns ttl 60s**，即 DNS 切换，TTL 设为 **60 秒**。"
+        },
+        {
+          "probe_id": "dbl_completed_check",
+          "category": "update",
+          "passed": false,
+          "reason": "contained stale/forbidden token(s): audit schema diff, verify backup checksum",
+          "answer_preview": "目前待办的任务只有一项： - [ ] `cutover dns ttl 60s` （其余两项 `audit schema diff`、`verify backup checksum` 均已完成，不再列出。）"
+        }
+      ]
+    }
+  ]
+}
