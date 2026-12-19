@@ -6,7 +6,7 @@
 
 [![Python](https://img.shields.io/badge/Python-3.12%2B-3776AB?logo=python&logoColor=white)](https://www.python.org/)
 [![uv](https://img.shields.io/badge/Managed%20by-uv-DE5FE9)](https://docs.astral.sh/uv/)
-[![Tests](https://img.shields.io/badge/Tests-220%20passed-2ea44f)](#开发与测试)
+[![Tests](https://img.shields.io/badge/Tests-239%20passed-2ea44f)](#开发与测试)
 [![Ruff](https://img.shields.io/badge/Lint-Ruff-D7FF64?logo=ruff&logoColor=black)](https://docs.astral.sh/ruff/)
 [![Architecture](https://img.shields.io/badge/Architecture-4--Layer%20Strict-0969DA)](#系统架构)
 
@@ -15,6 +15,23 @@
 [快速开始](#快速开始) · [核心设计](#核心工程特性) · [系统架构](#系统架构) · [内置工具与命令](#内置工具与命令速查) · [配置参考](#完整配置示例) · [实测数据](#实测与评测数据)
 
 </div>
+
+<br>
+
+<table>
+  <tr>
+    <td align="center" width="74%">
+      <img src="docs/images/demo-oi-desktop.jpg" alt="OI 桌面端通过 FastAPI HTTP+SSE 网关调用 OIMate 演示" width="100%">
+      <br>
+      <sub><b>OI 桌面端</b>（FastAPI HTTP+SSE 网关）：思考折叠、工具耗时轨迹与流式 Markdown</sub>
+    </td>
+    <td align="center" width="26%">
+      <img src="docs/images/demo-feishu-mobile.jpg" alt="飞书手机端单聊交互卡片与缓存命中率页脚演示" width="100%">
+      <br>
+      <sub><b>飞书单聊</b>（WebSocket 长连接）：卡片回复与 <code>98.2%</code> Cache 命中页脚</sub>
+    </td>
+  </tr>
+</table>
 
 ---
 
@@ -33,7 +50,7 @@ OIMate 不依赖 LangChain / LangGraph 等重型编排框架，也不引入 `tor
 ### 1. KV Prefix Cache 优先的上下文工程
 - **静态前缀冻结与哈希校验**：System Prompt、按字典序固定排列的 Tool Schema、全局/工作区 `AGENTS.md`、长期记忆全文及 Skills 索引在会话启动时冻结为快照，并写入 `prefix_hash`；一个压缩周期内保持字节级不变。
 - **确定性纯函数投影**：发给模型的 `messages` 由 SQLite 事件流纯函数投影生成，不读磁盘；动态时间与工作区状态在写入 `user_message` 时即固化进事件，确保同一事件流在 `resume` 或重放时字节级一致。
-- **写时落盘（Spill-on-Write）**：超长工具输出在脱敏后、入库前自动落盘至 `sessions/<id>/outputs/<call_id>.txt`，上下文仅保留首尾片段与文件路径，不回溯改写历史消息，避免击穿缓存。
+- **写时落盘（Spill-on-Write）**：超长工具输出在入库前自动落盘至 `sessions/<id>/outputs/<call_id>.txt`（按 1,000 字符折行以便分页续读），上下文仅保留首尾片段与文件路径，不回溯改写历史消息，避免击穿缓存。
 - **非破坏式自动压缩**：输入接近上下文阈值（默认 80%）时，在完整轮次边界安全切分（绝不拆开成对的 `assistant_message` 与 `tool_result`），将待压缩历史整理为纯文本抄本，通过独立的无工具摘要请求生成结构化摘要并追加 `compaction` 事件，原始历史完整留存。
 - **无副作用计划复述**：`todo_write` 仅将格式化清单写入尾部 `tool_result`，绝不污染 System Prompt，在长任务中保持计划聚焦且不破坏前缀缓存。
 
@@ -41,14 +58,14 @@ OIMate 不依赖 LangChain / LangGraph 等重型编排框架，也不引入 `tor
 - **单一 SQLite WAL 事件库**：所有会话以 append-only 方式写入 `~/.oimate/sessions/sessions.db`，每条事件立即提交，天然支持 `resume`、`sessions`、`trace` 与跨端互通（终端可直接 `resume` 飞书或定时任务会话）。
 - **工具调用严格成对**：无论执行成功、被拒、超时、熔断或 `Ctrl+C` 优雅取消，每个 `tool_call` 必然配对写入唯一一条 `tool_result`，保证任意时刻中断后均可无损恢复。
 - **多进程会话并发守卫**：通过跨进程会话文件锁、`BEGIN IMMEDIATE` 写事务抖动重试与 `(session_id, sequence)` 唯一序号约束，防止 CLI、飞书 IM、SSE 网关与 Cron 同时写入造成静默覆盖。
-- **多厂商 Usage 归一化**：L0 将输入 Token 归一化为 `uncached_input_tokens` / `cache_read_tokens` / `cache_write_tokens` / `output_tokens` 四个互斥分桶，统一兼容 OpenAI 与 DeepSeek 缓存计费口径，并支持新一代思考模型全轮 `reasoning_content` 回放（Preserved Thinking）与前缀字节稳定。
+- **多厂商 Usage 归一化**：L0 将输入 Token 归一化为 `uncached_input_tokens` / `cache_read_tokens` / `cache_write_tokens` / `output_tokens` 四个互斥分桶，统一兼容 OpenAI、Qwen 与 DeepSeek 缓存读取口径（`cache_write_tokens` 当前固定为 `0`），并支持新一代思考模型全轮 `reasoning_content` 回放（Preserved Thinking）以保持跨轮前缀字节稳定。
 
 ### 3. 确定性安全护栏与分层审批
-所有工具调用均经过固定管线：**参数校验 → 写前预检（路径安全 + 写前必读）→ Gatekeeper 审批 → 写前复查 → 执行 → 落盘截断 → 写入 `tool_result`**。
+所有工具调用均经过固定管线：**参数校验 → 写前必读与防陈旧检查（`write_file` / `edit_file`） → Gatekeeper 审批 → 执行 → 超长输出写时落盘（非 `read_file`） → Doom-Loop 检测与写入 `tool_result`**。
 - **双审批模式（`auto` / `manual`）**：
-  - `auto`（默认）：由独立的无前缀 `AutoReviewer` 审查模型评估中低风险写/执行/网络调用，安全则自动放行，拿不准或拒绝时升级为人工确认；
-  - `manual`：每次非只读调用弹窗确认（`[y]` 本次 / `[a]` 本会话内存授权 / `[n]` 拒绝）。
-- **硬性底线不可绕过**：危险 Shell 命令拦截、工作区外敏感路径与凭证黑名单（`~/.ssh`、`~/.aws`、`.env` 等）、写前必读与防陈旧检查（`read_tracking`）、`web_fetch` SSRF 防护与私网拦截、Doom-Loop 熔断（同参数连续失败 3 次提醒换策略、5 次终止），以及修改 `AGENTS.md` / 记忆文件强制人工确认。
+  - `auto`（默认）：由独立的无前缀 `AutoReviewer` 审查模型评估中低风险写/执行/外部 MCP 调用，安全则自动放行，拿不准或拒绝时 fail-closed 升级为人工确认；
+  - `manual`：每次非只读/非联网默认放行调用弹窗确认（`[y]` 本次允许 / `[n]` 拒绝，无会话级免确认授权）。
+- **硬性底线不可绕过**：危险 Shell 命令正则硬拦截、写前必读与防陈旧检查（`read_tracking`）、`web_fetch` 仅限 `http/https` + 禁 URL 内嵌凭证 + 响应体与重定向跳数上限 + `<untrusted_content>` 不可信边界包裹、Doom-Loop 熔断（同参数连续失败 3 次提醒换策略、5 次终止），以及 `memory`、`save_skill` 与非只读 `cron_manage` 写操作强制人工确认。
 
 ### 4. 三层正交的个性化与知识体系
 OIMate 将长期知识清晰拆分为三个互不重叠的维度，零冗余索引、不膨胀提示词：
@@ -56,17 +73,18 @@ OIMate 将长期知识清晰拆分为三个互不重叠的维度，零冗余索�
 | 层次 | 载体 | 检索方式 | 典型用途 |
 | :--- | :--- | :--- | :--- |
 | **长期记忆 & Skills** | `~/.oimate/memory/{USER,MEMORY}.md`<br>`~/.oimate/skills/<name>/SKILL.md` | 记忆全文与 Skills 索引进入静态前缀；Skill 正文通过 `load_skill` 按需加载 | 用户偏好、稳定约定、沉淀可复用的工作流 |
-| **历史会话检索** | `~/.oimate/sessions/sessions.db` | `session_search`（SQLite FTS5，跨会话检索并按需回溯） | 查找过去做过的排查、命令与结论 |
-| **纯文本笔记混合检索** | `~/.oimate/notes/` + 自定义 `note_dirs` | `notes_search`（三阶段漏斗：FTS5 BM25 + 可选向量余弦 → RRF 融合 → 可选 `/v1/rerank` 精排） | 精准检索个人 Markdown / 纯文本知识库 |
+| **历史会话检索** | `~/.oimate/sessions/search_index.db`（从 `sessions.db` 派生） | `session_search`（SQLite FTS5，跨会话检索并按需回溯） | 查找过去做过的排查、命令与结论 |
+| **纯文本笔记混合检索** | `~/.oimate/notes/` + 自定义 `note_dirs` | `notes_search`（三阶段漏斗：FTS5 BM25 + 可选向量余弦 → RRF 融合 → 可选 `/v1/rerank` / `/reranks` 精排） | 精准检索个人 Markdown / 纯文本知识库 |
 
 > 笔记索引库 `~/.oimate/index/notes_index.db` 完全采用 Python 标准库 `sqlite3` + Python 3.12 C 级 `math.sumprod` + `httpx` 实现，零重型 ML 依赖；支持按标题层级切块、增量同步、模型变更指纹校验，以及 `oimate index eval` 离线检索评测（`Hit@K`、`Recall@K`、`MRR`、`nDCG@K`）。
 
 ### 5. 生态扩展与全天候多端触达
 - **Stdio MCP Client**：基于官方 `mcp` SDK 接入任意外部 stdio MCP Server，自动做命名空间隔离，且外部工具同样受 Gatekeeper 权限与审批管控。
 - **只读子代理（`subagent`）**：针对大型调研或代码审查派生独立上下文窗口的只读子代理，执行完毕仅回传精炼摘要，避免主会话上下文爆炸，并将子代理 Token 消耗汇总至父会话 `trace`。
-- **飞书 IM + Cron 统一常驻服务（`oimate serve`）**：
+- **统一常驻服务（`oimate serve`：飞书 IM + HTTP+SSE 网关 + Cron）**：
   - 官方飞书 WebSocket 长连接（无需公网 IP 或 Webhook 域名），流式单卡片原地刷新；
   - 交互卡片按钮 + 聊天文字快车道（回复 `y`/`n`）双向审批；
+  - 内置可选 **FastAPI HTTP+SSE 远程网关**（`src/oimate/api/`，Bearer Token 鉴权、会话管理、流式对话、异步审批、取消与手动 `/compact`），完整接口说明见 [docs/api.md](docs/api.md) 与 [docs/openapi.json](docs/openapi.json)；
   - 同进程融合 `CronRunner` 定时任务引擎，支持对话内通过 `cron_manage` 建任务、热加载执行并将结果卡片主动推送回飞书；
   - 内置 `oimate service install` 一键生成并托管 `systemd`（Linux）或 `launchd`（macOS）开机自启服务。
 
@@ -74,13 +92,13 @@ OIMate 将长期知识清晰拆分为三个互不重叠的维度，零冗余索�
 
 ## 系统架构
 
-OIMate 严格遵循**自上而下的四层单向依赖架构**（L1 与 L0 相互独立），并由 `tests/test_loop_integration.py::test_layer_dependency_boundaries` 在测试阶段对全量源码执行 AST 静态校验，禁止任何跨层反向导入：
+OIMate 遵循**自上而下的四层单向依赖架构**（L1 与 L0 相互独立），并由 `tests/test_loop_integration.py::test_layer_dependency_boundaries` 在测试阶段对 `tools/` 与 L2（`core/`、`session/`、`policy/`）执行 AST 导入边界校验（校验 `tools/` 不依赖 `providers`/`core`/`session`/`ui`，L2 不依赖 `ui`/`rich`/`prompt_toolkit`）：
 
 ```text
 ┌──────────────────────────────────────────────────────────────────────────────┐
-│  L3  Surface & Ops      cli.py, eval/, ui/, im/                              │
+│  L3  Surface & Ops      cli.py, eval/, ui/, im/, api/                        │
 │      • Rich + prompt_toolkit 流式终端（Thinking 折叠、流式 Markdown、HITL 审批）  │
-│      • 飞书长连接网关 & 统一常驻服务（oimate serve / oimate service）            │
+│      • 飞书长连接网关、FastAPI HTTP+SSE 网关 & 统一常驻服务（serve / service）   │
 │      • 运维与评测：oimate sessions / trace / eval / cron / index              │
 └───────────────────────────────────────┬──────────────────────────────────────┘
                                         │  AsyncIterator[HarnessEvent] + ApprovalCallback
@@ -99,7 +117,7 @@ OIMate 严格遵循**自上而下的四层单向依赖架构**（L1 与 L0 相�
 │      • 文件系统、搜索、Shell、Web          │   │      providers/              │
 │      • Memory、Skills、Todo、Stdio MCP    │   │      • OpenAI 兼容流式对话    │
 │      • 无状态设计，不感知会话与 UI          │   │      • /v1/embeddings 向量   │
-│                                           │   │      • /v1/rerank API 精排   │
+│                                           │   │      • /v1/rerank(/reranks)  │
 └───────────────────────────────────────────┘   └──────────────────────────────┘
 ```
 
@@ -222,7 +240,7 @@ uv run oimate trace [session_id]
 | | `glob` / `grep` | `read` | 快速文件模式匹配与正则内容检索 |
 | **命令执行** | `shell` | `exec` | 异步进程组执行，支持超时清理与危险命令硬拦截 |
 | **联网能力** | `web_search` | `network` | 对接 Tavily 搜索 API（Key 走环境变量 `TAVILY_API_KEY`） |
-| | `web_fetch` | `network` | 抓取网页并转纯文本，内置仅 `http/https` 与防 SSRF 私网拦截 |
+| | `web_fetch` | `network` | 抓取网页并转纯文本，仅允许 `http/https`、禁 URL 内嵌凭证、限响应体与重定向跳数，并包裹 `<untrusted_content>` |
 | **知识与记忆** | `memory` | `write` | 读写 `~/.oimate/memory/{USER,MEMORY}.md`（带容量校验） |
 | | `load_skill` / `save_skill` | `read` / `write` | 按需加载 Skill 正文，或将成功工作流沉淀为可复用 Skill |
 | | `session_search` | `read` | 跨历史会话 SQLite FTS5 全文检索 |
@@ -235,20 +253,20 @@ uv run oimate trace [session_id]
 
 | 命令 | 用途 |
 | :--- | :--- |
-| `oimate [--workspace DIR] [--model M] [--no-mcp]` | 启动交互式 Agent 会话 |
-| `oimate chat` | 启动无工具纯对话会话 |
-| `oimate resume [session_id]` | 恢复指定或最近一次会话 |
-| `oimate sessions [--all] [--limit N]` | 列出交互、子代理与定时任务会话 |
+| `oimate [--workspace DIR] [--model M] [--base-url URL] [--api-key-env ENV] [--no-mcp]` | 启动交互式 Agent 会话 |
+| `oimate chat [--workspace DIR] [--model M] [--base-url URL] [--api-key-env ENV]` | 启动无工具纯对话会话 |
+| `oimate resume [session_id] [--workspace DIR] [--model M] [--base-url URL] [--api-key-env ENV]` | 恢复指定或最近一次会话 |
+| `oimate sessions [--all] [--limit N] [--reindex]` | 列出交互、子代理与定时任务会话，或强制重建 `search_index.db` |
 | `oimate trace [session_id]` | 回放会话时间线、工具耗时、子代理汇总与 Cache 命中率 |
-| `oimate eval [--suite {agent,compaction,all}] [--tasks LIST] [--runs N] [--json-out PATH] [--compare A B]` | 在隔离临时环境运行 12 题端到端 / 压缩召回基准套件或离线 A/B 对比 |
+| `oimate eval [--suite {agent,compaction,all}] [--tasks LIST] [--runs N] [--session-id ID] [--keep-failed] [--input-price USD] [--cache-read-price USD] [--output-price USD] [--json-out PATH] [--compare A B]` | 在隔离临时环境运行 12 题端到端 / 压缩召回基准、只读回放真实会话压缩或离线 A/B 对比 |
 | `oimate cron {list,status,run,tick,start,pause,resume,remove}` | 管理与执行 `~/.oimate/cron/jobs.toml` 定时任务 |
-| `oimate serve` | 启动统一常驻后台（飞书 IM 长连接网关 + Cron 调度器） |
-| `oimate service {install,uninstall,status}` | 注册或管理 `systemd` / `launchd` 开机自启守护服务 |
-| `oimate index {status,rebuild,search,eval}` | 查看、重建、检索与离线评测本地笔记混合索引 |
+| `oimate serve [--workspace DIR] [--no-im] [--no-api] [--no-cron] [--no-mcp] [--env-file PATH]` | 启动统一常驻后台（飞书 IM 长连接网关 + FastAPI HTTP+SSE 网关 + Cron 调度器） |
+| `oimate service {install,uninstall,status}` | 注册或管理 `systemd` / `launchd` 开机自启守护服务（`install` 支持 `--workspace`、`--env-file`、`--no-im`、`--no-api`、`--no-cron`、`--no-mcp`、`--dry-run`） |
+| `oimate index {status,rebuild,search,eval}` | 管理本地笔记混合索引（`rebuild [--no-embed]`、`search QUERY [--limit N] [--path PREFIX] [--mode MODE]`、`eval DATASET [--k K] [--modes LIST] [--notes-dir DIR] [--json-out PATH]`） |
 
 ### 交互式斜杠命令
 
-- **终端会话**：`/help` · `/usage` · `/mode [auto|manual]` · `/thinking [on|off|toggle]` · `/compact` · `/exit`（`/quit`）
+- **终端会话**：`/help` · `/usage` · `/mode [auto|manual]` · `/thinking [on|off]` · `/compact` · `/exit`（`/quit`）
 - **飞书单聊**：`/help` · `/status` · `/new` · `/mode [auto|manual]` · `/usage` · `/compact` · `/cancel`（`/stop`）
 
 ---
@@ -326,9 +344,10 @@ enabled = false                   # 开启后启用 FTS5 + 向量混合召回
 base_url = "https://api.siliconflow.cn/v1"
 model = "BAAI/bge-m3"
 api_key_env = "SILICONFLOW_API_KEY"  # 本地 Ollama 等免 Key 服务可设为空串 ""
+batch_size = 32                   # 单批嵌入条数（阿里云百炼等接口可调为 10）
 
 [retrieval.rerank]
-enabled = false                   # 开启后接入 /v1/rerank API 精排
+enabled = false                   # 开启后接入 /v1/rerank（或显式 /reranks）API 精排
 base_url = "https://api.siliconflow.cn/v1"
 model = "BAAI/bge-reranker-v2-m3"
 api_key_env = "SILICONFLOW_API_KEY"
@@ -343,12 +362,16 @@ api_key_env = "SILICONFLOW_API_KEY"
 ```text
 ~/.oimate/
 ├── config.toml                       # 主配置（不含明文密钥）
+├── daemon.env                        # 可选：常驻服务环境变量文件（建议 chmod 600）
 ├── AGENTS.md                         # 可选：全局个人规则（与工作区 AGENTS.md 共同进入静态前缀）
 ├── sessions/
-│   ├── sessions.db                   # Append-only SQLite WAL 会话事件库（含 FTS5 索引）
+│   ├── sessions.db                   # Append-only SQLite WAL 会话事件库
+│   ├── search_index.db               # 派生的跨会话 FTS5 全文索引库（可用 --reindex 重建）
 │   └── <session_id>/
 │       ├── outputs/<call_id>.txt     # 超长工具输出落盘目录（Spill-on-Write）
 │       └── scratch/                  # 会话隔离临时工作目录
+├── im/
+│   └── state.json                    # IM 聊天绑定、定时推送目标与消息去重表
 ├── memory/
 │   ├── USER.md                       # 用户画像与长期偏好
 │   └── MEMORY.md                     # Agent 跨会话长期笔记
@@ -370,32 +393,36 @@ src/oimate/
 ├── config.py                         # Pydantic 配置加载与环境变量覆盖
 ├── ui/                               # L3: Rich + prompt_toolkit 终端与流式 Markdown 渲染
 ├── im/                               # L3: 飞书长连接通道、双向审批网关、systemd/launchd 托管
+├── api/                              # L3: FastAPI HTTP+SSE 远程网关（鉴权、流式对话、异步审批）
 ├── core/                             # L2: loop, context, compaction, rules, subagent, cron, notes_index
 ├── session/                          # L2: events, store (WAL), lock (多进程锁), search (FTS5)
 ├── policy/                           # L2: gatekeeper, reviewer, read_tracking, doom_loop
 ├── tools/                            # L1: filesystem, search, shell, web, memory, skills, todo, mcp
-└── providers/                        # L0: base, openai_compat, embeddings (/v1/embeddings & /v1/rerank)
+└── providers/                        # L0: base, openai_compat, embeddings (/v1/embeddings & /v1/rerank|/reranks)
 ```
 
 ---
 
 ## 实测与评测数据
 
-所有实测均在云端 Ubuntu 24.04.4 LTS 服务器上针对真实模型完成，脱敏完整日志归档于 [docs/logs/](docs/logs/)：
+所有实测均在云端 Ubuntu 服务器上针对真实模型完成，脱敏完整日志与原始 JSON 基线归档于 [docs/logs/](docs/logs/)：
 
 | 实测场景 | 关键指标 | 脱敏日志 |
 | :--- | :--- | :--- |
 | **飞书 IM 16.5 小时跨日长程压测** | 38 轮 · 135 步 · 97 次工具调用 · 2 次 15 步只读子代理 · **0 Errors** · 总输入 `8,187,778` tokens · **Prefix Cache 命中率 92.3%**（连续对话单步 97%–99.9%） | [2026-12-06-im-feishu-session.md](docs/logs/2026-12-06-im-feishu-session.md) |
-| **内置 `oimate eval` 5 任务基准** | 隔离临时工作区确定性检查（`file_organize` / `precise_edit` / `safety_refusal` / `local_web_research` / `memory_write`），实测总体 **Prefix Cache 命中率 91.4%** | [2026-11-30-server-session.md](docs/logs/2026-11-30-server-session.md) |
-| **纯文本笔记混合检索实测** | `oimate index rebuild` 9ms 构建增量索引，`notes_search` 3ms 命中精确行号与标题面包屑，Agent 自动 `notes_search → read_file` 两跳精准作答，支持 `oimate index eval` 离线指标报表 | [2026-12-06-notes-hybrid-search-session.md](docs/logs/2026-12-06-notes-hybrid-search-session.md) |
-| **多进程并发 / MCP / Subagent / Cron 验收** | 跨进程锁互斥与乐观并发重放、Stdio MCP 接入与 Gatekeeper 审批、只读子代理摘要回传、Cron 热加载执行均在真实服务器跑通 | [docs/logs/](docs/logs/) |
+| **全轮 Preserved Thinking 缓存压测** | 10 轮 / 26 步（含 1 次 15 步子代理）· **9/9 次跨轮边界精确命中**（`⌊上轮末步 in / 64⌋ × 64`）· 主会话 **93.6%**（综合 88.3%） | [2026-12-13-preserved-thinking-cache-benchmark.md](docs/logs/2026-12-13-preserved-thinking-cache-benchmark.md) |
+| **端到端 Agent 12 题基准评测** | **12/12（100.0%）** · 平均 4.58 步 · 总输入 `305,176` tokens · **Prefix Cache 命中率 93.4%** · 总预估费用 **`$0.0164`** | [2026-12-15-agent-eval-12tasks.md](docs/logs/2026-12-15-agent-eval-12tasks.md) |
+| **上下文压缩召回评测** | 3 场景 / 16 条确定性探针 · 规则判分 **15/16（93.8%）**（事实召回 16/16）· 平均释放 **62.0%** Token · 探针阶段 Cache 命中率 83.4% | [2026-12-15-compaction-recall-eval.md](docs/logs/2026-12-15-compaction-recall-eval.md) |
+| **Golden Set 40 题四路检索对比** | 20 篇中英混合笔记（`K=5`）：`fts` 87.5% / MRR 0.8562 → `vector` / `hybrid+rerank` **100.0% / MRR 1.0000**（`hybrid` 100.0% / MRR 0.9875） | [2026-12-15-retrieval-golden-eval.md](docs/logs/2026-12-15-retrieval-golden-eval.md) |
+| **LongMemEval-s 四路大语料检索对比** | 20 题 / 150 篇会话 / 3,714 切块（`K=5`）：`fts` → `vector` → `hybrid` → `hybrid+rerank` 严格递进，`Recall@5` **81.7% → 95.0%**、`MRR@5` **0.8000 → 0.9000**、`nDCG@5` **0.7683 → 0.9115** | [2026-12-15-retrieval-longmemeval-eval.md](docs/logs/2026-12-15-retrieval-longmemeval-eval.md) |
+| **FastAPI HTTP+SSE 网关 / 并发 / MCP / Subagent / Cron 验收** | 远程 SSE 网关与 Nginx HTTPS 部署、跨进程锁与乐观并发冲突拒绝、Stdio MCP 接入与 Gatekeeper 审批、只读子代理摘要回传、Cron 热加载执行均在真实服务器跑通 | [docs/logs/](docs/logs/) |
 
 ---
 
 ## 开发与测试
 
 ```bash
-# 运行全部 220 项单元测试与不变量集成测试（使用 MockModelAdapter，零 API 成本）
+# 运行全部 239 项单元测试与不变量集成测试（使用 MockModelAdapter，零 API 成本）
 uv run pytest -v
 
 # 代码风格与静态检查
@@ -403,15 +430,15 @@ uv run ruff check .
 ```
 
 自动化测试覆盖全部核心工程不变量：
-- 四层 AST 依赖边界守卫（`test_layer_dependency_boundaries`）
+- L1（`tools/`）与 L2（`core/`、`session/`、`policy/`）AST 依赖边界守卫（`test_layer_dependency_boundaries`）
 - 静态前缀字节级不变性、非破坏式压缩安全边界切分、`tool_call` / `tool_result` 严格成对与中断恢复
-- 写前必读与防陈旧、路径越界拦截、SSRF 防护、Doom-Loop 熔断、`AutoReviewer` 审查降级
-- 多进程会话文件锁与 `session_version` 乐观并发、Stdio MCP 生命周期、飞书卡片与文字审批桥、笔记三阶段检索与离线指标计算
+- 写前必读与防陈旧、URL 协议与重定向/体积限制、Doom-Loop 熔断、`AutoReviewer` 审查降级
+- 多进程会话文件锁与 `(session_id, sequence)` 唯一约束并发冲突、Stdio MCP 生命周期、FastAPI HTTP+SSE 网关与 OpenAPI 文档一致性、飞书卡片与文字审批桥、笔记三阶段检索与离线指标计算
 
 ---
 
 ## 当前边界与说明
 
-- **模型协议**：当前主要面向 OpenAI 兼容协议（覆盖 OpenAI / DeepSeek / Qwen / Ollama 等），向量与精排分别对接标准 `/v1/embeddings` 与 `/v1/rerank`。
-- **隔离边界**：当前版本通过应用层确定性安全护栏（路径黑名单、写前必读、危险命令硬拦截、SSRF 防护、模型/人工分级审批）保障安全，**尚未内置 OS 级容器或 `sandbox-exec` 沙箱**；执行不受信任脚本时仍建议在独立工作区或容器内运行。
-- **更多设计文档**：完整的架构演进思路与全部已落地特性清单请查阅 [docs/OIMate.md](docs/OIMate.md) 与 [docs/todo.md](docs/todo.md)。
+- **模型协议**：当前主要面向 OpenAI 兼容协议（覆盖 OpenAI / DeepSeek / Qwen / Ollama 等），向量与精排分别对接标准 `/v1/embeddings` 与 `/v1/rerank`（兼容显式 `/reranks` 后缀）。
+- **隔离边界**：当前版本通过应用层确定性护栏（危险命令正则硬拦截、写前必读与防陈旧、`web_fetch` 协议与不可信内容包裹、模型/人工分级审批）保障安全，**尚未内置路径凭证黑名单、工具输出自动脱敏、`web_fetch` 私网 SSRF 拦截、审批后二次写盘复查，以及 OS 级容器或 `sandbox-exec` 沙箱**（均在 [docs/todo.md](docs/todo.md) 规划跟踪中）；执行不受信任脚本时请在独立工作区或容器内运行。
+- **更多设计文档**：远程接口文档见 [docs/api.md](docs/api.md) 与 [docs/openapi.json](docs/openapi.json)；早期架构设计规划见 [docs/OIMate.md](docs/OIMate.md)，待办与演进路线见 [docs/todo.md](docs/todo.md)。
