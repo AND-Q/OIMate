@@ -47,7 +47,7 @@ OIMate intentionally avoids heavy orchestration frameworks (such as LangChain / 
 
 ## Feature Overview
 
-Here is a complete at-a-glance map of every capability currently implemented in OIMate; the following **Core Engineering Highlights** section explains how caching, concurrency, safety, and retrieval work under the hood.
+An overview of all capabilities currently implemented in OIMate.
 
 | Area | Implemented Capabilities |
 | :--- | :--- |
