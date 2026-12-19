@@ -41,8 +41,6 @@
 
 OIMate intentionally avoids heavy orchestration frameworks (such as LangChain / LangGraph) and heavyweight local ML dependencies (`torch`, `faiss`, etc.). Built with clean, readable Python 3.12 code, its core loop can be read in one sitting while delivering an end-to-end personal assistant workflow — spanning **terminal interaction**, **hybrid local notes retrieval**, **Feishu/Lark IM two-way approvals**, and a **unified background daemon with Cron scheduling**.
 
-> **Real-World Production Soak Test**: Ran continuously for **16.5 hours** on a cloud Ubuntu server (surviving 9h15m and 5h30m idle intervals), completing **38 turns, 135 steps, and 97 tool calls** via mobile Feishu chat (including two 15-step read-only subagent runs) with **0 framework errors** and a **92.3% overall Prefix Cache hit rate** across 8.19M prompt tokens. See the [redacted Feishu soak test log](docs/logs/2026-12-06-im-feishu-session.md).
-
 ---
 
 ## Feature Overview
