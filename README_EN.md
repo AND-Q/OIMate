@@ -2,7 +2,7 @@
 
 # OIMate
 
-**A Local-First, Minimal, Observable, KV Prefix-Cache-Friendly Personal AI Agent Harness**
+**A Minimal, Controllable Personal AI Agent Harness**
 
 [![Python](https://img.shields.io/badge/Python-3.12%2B-3776AB?logo=python&logoColor=white)](https://www.python.org/)
 [![uv](https://img.shields.io/badge/Managed%20by-uv-DE5FE9)](https://docs.astral.sh/uv/)
@@ -12,7 +12,7 @@
 
 [中文](README.md) · **English**
 
-[Quick Start](#quick-start) · [Features](#feature-overview) · [Core Design](#core-engineering-highlights) · [Architecture](#architecture) · [Tools & CLI](#built-in-tools--cli-reference) · [Configuration](#full-configuration-example) · [Benchmarks & Logs](#live-evaluation--soak-test-results)
+[Quick Start](#quick-start) · [Features](#feature-overview) · [Architecture](#architecture) · [Core Design](#core-engineering-highlights) · [Tools & CLI](#built-in-tools--cli-reference) · [Configuration](#full-configuration-example) · [Benchmarks & Logs](#live-evaluation--soak-test-results)
 
 </div>
 
@@ -47,8 +47,6 @@ OIMate intentionally avoids heavy orchestration frameworks (such as LangChain / 
 
 ## Feature Overview
 
-An overview of all capabilities currently implemented in OIMate.
-
 | Area | Implemented Capabilities |
 | :--- | :--- |
 | **Multi-Surface Chat & Continuity** | Interactive terminal Agent (`oimate`) and tool-free chat (`oimate chat`); streaming Markdown & collapsible thinking (`/thinking [on\|off]`); cross-surface `resume` (resume Feishu or Cron sessions directly from the terminal); Feishu/Lark WebSocket DM with single-card streaming updates; optional FastAPI HTTP+SSE remote gateway (for desktop launchers/scripts); `OIMATE_HOME` environment isolation |
@@ -61,51 +59,6 @@ An overview of all capabilities currently implemented in OIMate.
 | **Context & Crash Recovery** | Auto and manual `/compact` summarization (preserving raw history and supporting repeated compactions); append-only SQLite WAL event store; cross-process file locks against concurrent overwrites; graceful `Ctrl+C` turn cancellation with resumable logs |
 | **Observability, Ops & Eval** | `sessions` listing and index rebuilding; `trace` timeline, tool latency, subagent rollup, and cache-hit replay; `eval` 12-task agent suite, compaction recall suite, read-only real-session compaction replay, and offline A/B comparison; `index` management and `Hit@K` / `Recall@K` / `MRR` / `nDCG@K` benchmarking |
 | **Models & Secure Config** | Any OpenAI-compatible API (OpenAI, DeepSeek, Qwen, Ollama, etc.) with full `reasoning_content` replay and cross-provider cache-hit normalization; optional `/v1/embeddings` and `/v1/rerank` (or `/reranks`); layered `config.toml` + env + CLI config with all secrets read strictly from env vars |
-
----
-
-## Core Engineering Highlights
-
-### 1. KV Prefix-Cache-First Context Engineering
-- **Frozen Static Prefix with Hash Verification**: System prompt, lexicographically sorted Tool Schemas, global/workspace `AGENTS.md` rules, long-term memory, and Skills index are snapshotted at session start with a recorded `prefix_hash`, staying byte-for-byte identical within each compaction cycle.
-- **Deterministic Pure-Function Projection**: Messages sent to the LLM are projected purely from the SQLite event stream without reading disk; dynamic runtime context (timestamps, workspace state) is frozen into `user_message` events upon creation, guaranteeing byte-exact replay on `resume` or `trace`.
-- **Spill-on-Write**: Oversized tool outputs are spilled to `sessions/<id>/outputs/<call_id>.txt` before persistence (soft-wrapped to 1,000 chars per line for pagination), keeping only head/tail previews and file paths in context without mutating historical messages or invalidating KV cache.
-- **Non-Destructive Auto-Compaction**: When estimated prompt usage approaches the context limit (default 80%), OIMate splits strictly on complete turn boundaries (never separating paired `assistant_message` and `tool_result` events), renders the target turns into a plain-text transcript, generates a structured summary via an isolated, tool-free summary request, and appends a `compaction` event while preserving full raw history.
-- **Side-Effect-Free Plan Recitation**: `todo_write` writes formatted task checklists only into trailing `tool_result` entries rather than mutating the System Prompt, keeping long tasks focused without breaking prefix caching.
-
-### 2. Event Sourcing, Multi-Process Concurrency & Observability
-- **Single SQLite WAL Event Store**: Every session appends events immediately to `~/.oimate/sessions/sessions.db`, enabling seamless `resume`, `sessions`, `trace`, and cross-surface continuity (you can `oimate resume` a Feishu or Cron session directly in the terminal).
-- **Strict `tool_call` / `tool_result` Pairing**: Whether a tool call succeeds, is denied, times out, triggers circuit-breaking, or is cancelled via `Ctrl+C`, it always records a paired `tool_result` so interrupted sessions remain valid and resumable.
-- **Multi-Process Concurrency Guard**: Cross-process session file locks, jittered retries on `BEGIN IMMEDIATE` write transactions, and a unique `(session_id, sequence)` constraint prevent silent overwrites when CLI, Feishu IM, the SSE gateway, and Cron access sessions concurrently.
-- **Cross-Provider Token Usage Normalization**: L0 normalizes usage into four mutually exclusive buckets (`uncached_input_tokens`, `cache_read_tokens`, `cache_write_tokens`, `output_tokens`) across OpenAI, Qwen, and DeepSeek cache-read formats (`cache_write_tokens` is currently `0`), and supports full-history `reasoning_content` replay (Preserved Thinking) for byte-stable prompt prefixes across turns.
-
-### 3. Deterministic Safety Guardrails & Tiered Approval
-Every tool call passes through a fixed pipeline: **schema validation → read-before-write & staleness check (`write_file` / `edit_file`) → Gatekeeper approval → execution → spill-on-write (non-`read_file`) → Doom-Loop check & `tool_result` persistence**.
-- **Dual Approval Modes (`auto` / `manual`)**:
-  - `auto` (default): A standalone, prefix-free `AutoReviewer` model evaluates low/medium-risk write, exec, or external MCP calls; safe actions run automatically while uncertain or denied calls fail closed and escalate to human confirmation.
-  - `manual`: Prompts the user for every non-read-only, non-default-allowed tool call (`[y]` allow once / `[n]` deny; no in-memory session-wide allowlist).
-- **Hard Guardrails That Cannot Be Bypassed**: Dangerous shell command regex blocking, Read-before-Write staleness checks (`read_tracking`), `web_fetch` `http/https`-only + no embedded URL credentials + size/redirect limits + `<untrusted_content>` wrapper, Doom-Loop circuit breaking (hint after 3 identical failures, stop after 5), and mandatory human confirmation for `memory`, `save_skill`, and non-read-only `cron_manage` writes.
-
-### 4. Three Orthogonal Layers of Personalization & Knowledge
-OIMate separates long-term knowledge into three non-overlapping layers with zero redundant indexing and no prompt bloat:
-
-| Layer | Storage | Retrieval Mechanism | Primary Use Case |
-| :--- | :--- | :--- | :--- |
-| **Long-Term Memory & Skills** | `~/.oimate/memory/{USER,MEMORY}.md`<br>`~/.oimate/skills/<name>/SKILL.md` | Full memory + Skills index frozen in static prefix; full skill bodies loaded on demand via `load_skill` | Stable user preferences, durable conventions, reusable workflows |
-| **Past Session Search** | `~/.oimate/sessions/search_index.db` (derived from `sessions.db`) | `session_search` (SQLite FTS5 across past conversations) | Recalling prior investigations, commands, and decisions |
-| **Plain-Text Notes Hybrid Search** | `~/.oimate/notes/` + custom `note_dirs` | `notes_search` (3-stage funnel: FTS5 BM25 + optional dense cosine → RRF fusion → optional `/v1/rerank` or `/reranks`) | Precision retrieval over personal Markdown / plain-text notes |
-
-> The derived index `~/.oimate/index/notes_index.db` uses only Python's standard `sqlite3`, Python 3.12's C-level `math.sumprod`, and `httpx` — zero heavy ML packages. It supports heading-aware chunking, incremental sync, embedding model fingerprint invalidation, and offline retrieval benchmarking via `oimate index eval` (`Hit@K`, `Recall@K`, `MRR`, `nDCG@K`).
-
-### 5. Ecosystem Extensibility & Always-On Multi-Surface Access
-- **Stdio MCP Client**: Connects to external stdio MCP servers using the official `mcp` SDK with namespace isolation and full Gatekeeper approval enforcement.
-- **Read-Only Subagents (`subagent`)**: Spawns isolated read-only subagents for deep research or codebase inspection, returning only a distilled summary to protect the parent context window while rolling up subagent token usage into parent `trace` reports.
-- **Unified Always-On Daemon (`oimate serve`: Feishu/Lark IM + HTTP+SSE Gateway + Cron)**:
-  - Official Feishu WebSocket long connection (no public IP or webhook domain required) with single-card in-place streaming updates;
-  - Two-way approvals via interactive card buttons or fast-track chat replies (`y` / `n`);
-  - Optional built-in **FastAPI HTTP+SSE remote gateway** (`src/oimate/api/` with Bearer token auth, session management, streaming turns, async approvals, cancellation, and manual `/compact`) — see [docs/api.md](docs/api.md) and [docs/openapi.json](docs/openapi.json);
-  - In-process `CronRunner` scheduler supporting conversational job creation (`cron_manage`), minute-level hot reload, and proactive result push to Feishu;
-  - Built-in `oimate service install` for `systemd` (Linux) and `launchd` (macOS) auto-start management.
 
 ---
 
@@ -185,6 +138,51 @@ OIMate enforces a **top-down 4-layer dependency hierarchy** (L1 and L0 are mutua
 </details>
 
 > The [docs/images/](docs/images/) directory contains **26 high-resolution architecture diagrams** covering every subsystem (auto-review, read-before-write, doom-loop, spill-on-write, skills, memory, cron, eval, and more).
+
+---
+
+## Core Engineering Highlights
+
+### 1. KV Prefix-Cache-First Context Engineering
+- **Frozen Static Prefix with Hash Verification**: System prompt, lexicographically sorted Tool Schemas, global/workspace `AGENTS.md` rules, long-term memory, and Skills index are snapshotted at session start with a recorded `prefix_hash`, staying byte-for-byte identical within each compaction cycle.
+- **Deterministic Pure-Function Projection**: Messages sent to the LLM are projected purely from the SQLite event stream without reading disk; dynamic runtime context (timestamps, workspace state) is frozen into `user_message` events upon creation, guaranteeing byte-exact replay on `resume` or `trace`.
+- **Spill-on-Write**: Oversized tool outputs are spilled to `sessions/<id>/outputs/<call_id>.txt` before persistence (soft-wrapped to 1,000 chars per line for pagination), keeping only head/tail previews and file paths in context without mutating historical messages or invalidating KV cache.
+- **Non-Destructive Auto-Compaction**: When estimated prompt usage approaches the context limit (default 80%), OIMate splits strictly on complete turn boundaries (never separating paired `assistant_message` and `tool_result` events), renders the target turns into a plain-text transcript, generates a structured summary via an isolated, tool-free summary request, and appends a `compaction` event while preserving full raw history.
+- **Side-Effect-Free Plan Recitation**: `todo_write` writes formatted task checklists only into trailing `tool_result` entries rather than mutating the System Prompt, keeping long tasks focused without breaking prefix caching.
+
+### 2. Event Sourcing, Multi-Process Concurrency & Observability
+- **Single SQLite WAL Event Store**: Every session appends events immediately to `~/.oimate/sessions/sessions.db`, enabling seamless `resume`, `sessions`, `trace`, and cross-surface continuity (you can `oimate resume` a Feishu or Cron session directly in the terminal).
+- **Strict `tool_call` / `tool_result` Pairing**: Whether a tool call succeeds, is denied, times out, triggers circuit-breaking, or is cancelled via `Ctrl+C`, it always records a paired `tool_result` so interrupted sessions remain valid and resumable.
+- **Multi-Process Concurrency Guard**: Cross-process session file locks, jittered retries on `BEGIN IMMEDIATE` write transactions, and a unique `(session_id, sequence)` constraint prevent silent overwrites when CLI, Feishu IM, the SSE gateway, and Cron access sessions concurrently.
+- **Cross-Provider Token Usage Normalization**: L0 normalizes usage into four mutually exclusive buckets (`uncached_input_tokens`, `cache_read_tokens`, `cache_write_tokens`, `output_tokens`) across OpenAI, Qwen, and DeepSeek cache-read formats (`cache_write_tokens` is currently `0`), and supports full-history `reasoning_content` replay (Preserved Thinking) for byte-stable prompt prefixes across turns.
+
+### 3. Deterministic Safety Guardrails & Tiered Approval
+Every tool call passes through a fixed pipeline: **schema validation → read-before-write & staleness check (`write_file` / `edit_file`) → Gatekeeper approval → execution → spill-on-write (non-`read_file`) → Doom-Loop check & `tool_result` persistence**.
+- **Dual Approval Modes (`auto` / `manual`)**:
+  - `auto` (default): A standalone, prefix-free `AutoReviewer` model evaluates low/medium-risk write, exec, or external MCP calls; safe actions run automatically while uncertain or denied calls fail closed and escalate to human confirmation.
+  - `manual`: Prompts the user for every non-read-only, non-default-allowed tool call (`[y]` allow once / `[n]` deny; no in-memory session-wide allowlist).
+- **Hard Guardrails That Cannot Be Bypassed**: Dangerous shell command regex blocking, Read-before-Write staleness checks (`read_tracking`), `web_fetch` `http/https`-only + no embedded URL credentials + size/redirect limits + `<untrusted_content>` wrapper, Doom-Loop circuit breaking (hint after 3 identical failures, stop after 5), and mandatory human confirmation for `memory`, `save_skill`, and non-read-only `cron_manage` writes.
+
+### 4. Three Orthogonal Layers of Personalization & Knowledge
+OIMate separates long-term knowledge into three non-overlapping layers with zero redundant indexing and no prompt bloat:
+
+| Layer | Storage | Retrieval Mechanism | Primary Use Case |
+| :--- | :--- | :--- | :--- |
+| **Long-Term Memory & Skills** | `~/.oimate/memory/{USER,MEMORY}.md`<br>`~/.oimate/skills/<name>/SKILL.md` | Full memory + Skills index frozen in static prefix; full skill bodies loaded on demand via `load_skill` | Stable user preferences, durable conventions, reusable workflows |
+| **Past Session Search** | `~/.oimate/sessions/search_index.db` (derived from `sessions.db`) | `session_search` (SQLite FTS5 across past conversations) | Recalling prior investigations, commands, and decisions |
+| **Plain-Text Notes Hybrid Search** | `~/.oimate/notes/` + custom `note_dirs` | `notes_search` (3-stage funnel: FTS5 BM25 + optional dense cosine → RRF fusion → optional `/v1/rerank` or `/reranks`) | Precision retrieval over personal Markdown / plain-text notes |
+
+> The derived index `~/.oimate/index/notes_index.db` uses only Python's standard `sqlite3`, Python 3.12's C-level `math.sumprod`, and `httpx` — zero heavy ML packages. It supports heading-aware chunking, incremental sync, embedding model fingerprint invalidation, and offline retrieval benchmarking via `oimate index eval` (`Hit@K`, `Recall@K`, `MRR`, `nDCG@K`).
+
+### 5. Ecosystem Extensibility & Always-On Multi-Surface Access
+- **Stdio MCP Client**: Connects to external stdio MCP servers using the official `mcp` SDK with namespace isolation and full Gatekeeper approval enforcement.
+- **Read-Only Subagents (`subagent`)**: Spawns isolated read-only subagents for deep research or codebase inspection, returning only a distilled summary to protect the parent context window while rolling up subagent token usage into parent `trace` reports.
+- **Unified Always-On Daemon (`oimate serve`: Feishu/Lark IM + HTTP+SSE Gateway + Cron)**:
+  - Official Feishu WebSocket long connection (no public IP or webhook domain required) with single-card in-place streaming updates;
+  - Two-way approvals via interactive card buttons or fast-track chat replies (`y` / `n`);
+  - Optional built-in **FastAPI HTTP+SSE remote gateway** (`src/oimate/api/` with Bearer token auth, session management, streaming turns, async approvals, cancellation, and manual `/compact`) — see [docs/api.md](docs/api.md) and [docs/openapi.json](docs/openapi.json);
+  - In-process `CronRunner` scheduler supporting conversational job creation (`cron_manage`), minute-level hot reload, and proactive result push to Feishu;
+  - Built-in `oimate service install` for `systemd` (Linux) and `launchd` (macOS) auto-start management.
 
 ---
 

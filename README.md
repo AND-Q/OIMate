@@ -2,7 +2,7 @@
 
 # OIMate
 
-**本地优先、极简可控、对 KV Prefix Cache 友好的个人 AI Agent Harness**
+**极简可控的个人 AI Agent Harness**
 
 [![Python](https://img.shields.io/badge/Python-3.12%2B-3776AB?logo=python&logoColor=white)](https://www.python.org/)
 [![uv](https://img.shields.io/badge/Managed%20by-uv-DE5FE9)](https://docs.astral.sh/uv/)
@@ -12,7 +12,7 @@
 
 **中文** · [English](README_EN.md)
 
-[快速开始](#快速开始) · [功能一览](#功能一览) · [核心设计](#核心工程特性) · [系统架构](#系统架构) · [内置工具与命令](#内置工具与命令速查) · [配置参考](#完整配置示例) · [实测数据](#实测与评测数据)
+[快速开始](#快速开始) · [功能一览](#功能一览) · [系统架构](#系统架构) · [核心设计](#核心工程特性) · [内置工具与命令](#内置工具与命令速查) · [配置参考](#完整配置示例) · [实测数据](#实测与评测数据)
 
 </div>
 
@@ -47,8 +47,6 @@ OIMate 不依赖 LangChain / LangGraph 等重型编排框架，也不引入 `tor
 
 ## 功能一览
 
-概览 OIMate 当前已落地的全部能力。
-
 | 能力域 | 已实现功能 |
 | :--- | :--- |
 | **多端对话与会话互通** | 交互式终端 Agent（`oimate`）与无工具纯对话（`oimate chat`）；流式 Markdown 渲染与 Thinking 折叠（`/thinking [on\|off]`）；`resume` 跨端恢复（终端可直接续接飞书或定时任务会话）；飞书 WebSocket 单聊与流式单卡片刷新；可选 FastAPI HTTP+SSE 远程网关（供桌面端/脚本接入）；`OIMATE_HOME` 多环境隔离 |
@@ -61,51 +59,6 @@ OIMate 不依赖 LangChain / LangGraph 等重型编排框架，也不引入 `tor
 | **上下文与会话恢复** | 上下文接近阈值自动压缩与手动 `/compact`（保留原始历史，支持二次连续压缩）；Append-only SQLite WAL 会话库；多进程文件锁防并发覆盖；`Ctrl+C` 优雅中断且会话始终可恢复 |
 | **可观测、运维与评测** | `sessions` 会话列表与索引重建；`trace` 回放完整时间线、工具耗时、子代理汇总与 Cache 命中率；`eval` 12 题端到端基准、上下文压缩召回评测、真实会话只读压缩回放与离线 A/B 对比；`index` 笔记索引运维与 `Hit@K` / `Recall@K` / `MRR` / `nDCG@K` 离线评测 |
 | **多模型与安全配置** | 任意 OpenAI 兼容模型（OpenAI / DeepSeek / Qwen / Ollama 等），支持推理模型全轮 `reasoning_content` 回放与多厂商 Cache 用量统计；可选 `/v1/embeddings` 与 `/v1/rerank`（或 `/reranks`）；`config.toml` + 环境变量 + CLI 三层配置，所有密钥仅从环境变量读取 |
-
----
-
-## 核心工程特性
-
-### 1. KV Prefix Cache 优先的上下文工程
-- **静态前缀冻结与哈希校验**：System Prompt、按字典序固定排列的 Tool Schema、全局/工作区 `AGENTS.md`、长期记忆全文及 Skills 索引在会话启动时冻结为快照，并写入 `prefix_hash`；一个压缩周期内保持字节级不变。
-- **确定性纯函数投影**：发给模型的 `messages` 由 SQLite 事件流纯函数投影生成，不读磁盘；动态时间与工作区状态在写入 `user_message` 时即固化进事件，确保同一事件流在 `resume` 或重放时字节级一致。
-- **写时落盘（Spill-on-Write）**：超长工具输出在入库前自动落盘至 `sessions/<id>/outputs/<call_id>.txt`（按 1,000 字符折行以便分页续读），上下文仅保留首尾片段与文件路径，不回溯改写历史消息，避免击穿缓存。
-- **非破坏式自动压缩**：输入接近上下文阈值（默认 80%）时，在完整轮次边界安全切分（绝不拆开成对的 `assistant_message` 与 `tool_result`），将待压缩历史整理为纯文本抄本，通过独立的无工具摘要请求生成结构化摘要并追加 `compaction` 事件，原始历史完整留存。
-- **无副作用计划复述**：`todo_write` 仅将格式化清单写入尾部 `tool_result`，绝不污染 System Prompt，在长任务中保持计划聚焦且不破坏前缀缓存。
-
-### 2. 事件溯源、多进程并发安全与可观测性
-- **单一 SQLite WAL 事件库**：所有会话以 append-only 方式写入 `~/.oimate/sessions/sessions.db`，每条事件立即提交，天然支持 `resume`、`sessions`、`trace` 与跨端互通（终端可直接 `resume` 飞书或定时任务会话）。
-- **工具调用严格成对**：无论执行成功、被拒、超时、熔断或 `Ctrl+C` 优雅取消，每个 `tool_call` 必然配对写入唯一一条 `tool_result`，保证任意时刻中断后均可无损恢复。
-- **多进程会话并发守卫**：通过跨进程会话文件锁、`BEGIN IMMEDIATE` 写事务抖动重试与 `(session_id, sequence)` 唯一序号约束，防止 CLI、飞书 IM、SSE 网关与 Cron 同时写入造成静默覆盖。
-- **多厂商 Usage 归一化**：L0 将输入 Token 归一化为 `uncached_input_tokens` / `cache_read_tokens` / `cache_write_tokens` / `output_tokens` 四个互斥分桶，统一兼容 OpenAI、Qwen 与 DeepSeek 缓存读取口径（`cache_write_tokens` 当前固定为 `0`），并支持新一代思考模型全轮 `reasoning_content` 回放（Preserved Thinking）以保持跨轮前缀字节稳定。
-
-### 3. 确定性安全护栏与分层审批
-所有工具调用均经过固定管线：**参数校验 → 写前必读与防陈旧检查（`write_file` / `edit_file`） → Gatekeeper 审批 → 执行 → 超长输出写时落盘（非 `read_file`） → Doom-Loop 检测与写入 `tool_result`**。
-- **双审批模式（`auto` / `manual`）**：
-  - `auto`（默认）：由独立的无前缀 `AutoReviewer` 审查模型评估中低风险写/执行/外部 MCP 调用，安全则自动放行，拿不准或拒绝时 fail-closed 升级为人工确认；
-  - `manual`：每次非只读/非联网默认放行调用弹窗确认（`[y]` 本次允许 / `[n]` 拒绝，无会话级免确认授权）。
-- **硬性底线不可绕过**：危险 Shell 命令正则硬拦截、写前必读与防陈旧检查（`read_tracking`）、`web_fetch` 仅限 `http/https` + 禁 URL 内嵌凭证 + 响应体与重定向跳数上限 + `<untrusted_content>` 不可信边界包裹、Doom-Loop 熔断（同参数连续失败 3 次提醒换策略、5 次终止），以及 `memory`、`save_skill` 与非只读 `cron_manage` 写操作强制人工确认。
-
-### 4. 三层正交的个性化与知识体系
-OIMate 将长期知识清晰拆分为三个互不重叠的维度，零冗余索引、不膨胀提示词：
-
-| 层次 | 载体 | 检索方式 | 典型用途 |
-| :--- | :--- | :--- | :--- |
-| **长期记忆 & Skills** | `~/.oimate/memory/{USER,MEMORY}.md`<br>`~/.oimate/skills/<name>/SKILL.md` | 记忆全文与 Skills 索引进入静态前缀；Skill 正文通过 `load_skill` 按需加载 | 用户偏好、稳定约定、沉淀可复用的工作流 |
-| **历史会话检索** | `~/.oimate/sessions/search_index.db`（从 `sessions.db` 派生） | `session_search`（SQLite FTS5，跨会话检索并按需回溯） | 查找过去做过的排查、命令与结论 |
-| **纯文本笔记混合检索** | `~/.oimate/notes/` + 自定义 `note_dirs` | `notes_search`（三阶段漏斗：FTS5 BM25 + 可选向量余弦 → RRF 融合 → 可选 `/v1/rerank` / `/reranks` 精排） | 精准检索个人 Markdown / 纯文本知识库 |
-
-> 笔记索引库 `~/.oimate/index/notes_index.db` 完全采用 Python 标准库 `sqlite3` + Python 3.12 C 级 `math.sumprod` + `httpx` 实现，零重型 ML 依赖；支持按标题层级切块、增量同步、模型变更指纹校验，以及 `oimate index eval` 离线检索评测（`Hit@K`、`Recall@K`、`MRR`、`nDCG@K`）。
-
-### 5. 生态扩展与全天候多端触达
-- **Stdio MCP Client**：基于官方 `mcp` SDK 接入任意外部 stdio MCP Server，自动做命名空间隔离，且外部工具同样受 Gatekeeper 权限与审批管控。
-- **只读子代理（`subagent`）**：针对大型调研或代码审查派生独立上下文窗口的只读子代理，执行完毕仅回传精炼摘要，避免主会话上下文爆炸，并将子代理 Token 消耗汇总至父会话 `trace`。
-- **统一常驻服务（`oimate serve`：飞书 IM + HTTP+SSE 网关 + Cron）**：
-  - 官方飞书 WebSocket 长连接（无需公网 IP 或 Webhook 域名），流式单卡片原地刷新；
-  - 交互卡片按钮 + 聊天文字快车道（回复 `y`/`n`）双向审批；
-  - 内置可选 **FastAPI HTTP+SSE 远程网关**（`src/oimate/api/`，Bearer Token 鉴权、会话管理、流式对话、异步审批、取消与手动 `/compact`），完整接口说明见 [docs/api.md](docs/api.md) 与 [docs/openapi.json](docs/openapi.json)；
-  - 同进程融合 `CronRunner` 定时任务引擎，支持对话内通过 `cron_manage` 建任务、热加载执行并将结果卡片主动推送回飞书；
-  - 内置 `oimate service install` 一键生成并托管 `systemd`（Linux）或 `launchd`（macOS）开机自启服务。
 
 ---
 
@@ -185,6 +138,51 @@ OIMate 遵循**自上而下的四层单向依赖架构**（L1 与 L0 相互独�
 </details>
 
 > 仓库 [docs/images/](docs/images/) 目录共包含 **26 张**高清设计流程图，完整覆盖每一项核心机制（自动审查、写前必读、Doom-Loop、Spill-on-Write、Skills、Memory、Cron、Eval 等）。
+
+---
+
+## 核心工程特性
+
+### 1. KV Prefix Cache 优先的上下文工程
+- **静态前缀冻结与哈希校验**：System Prompt、按字典序固定排列的 Tool Schema、全局/工作区 `AGENTS.md`、长期记忆全文及 Skills 索引在会话启动时冻结为快照，并写入 `prefix_hash`；一个压缩周期内保持字节级不变。
+- **确定性纯函数投影**：发给模型的 `messages` 由 SQLite 事件流纯函数投影生成，不读磁盘；动态时间与工作区状态在写入 `user_message` 时即固化进事件，确保同一事件流在 `resume` 或重放时字节级一致。
+- **写时落盘（Spill-on-Write）**：超长工具输出在入库前自动落盘至 `sessions/<id>/outputs/<call_id>.txt`（按 1,000 字符折行以便分页续读），上下文仅保留首尾片段与文件路径，不回溯改写历史消息，避免击穿缓存。
+- **非破坏式自动压缩**：输入接近上下文阈值（默认 80%）时，在完整轮次边界安全切分（绝不拆开成对的 `assistant_message` 与 `tool_result`），将待压缩历史整理为纯文本抄本，通过独立的无工具摘要请求生成结构化摘要并追加 `compaction` 事件，原始历史完整留存。
+- **无副作用计划复述**：`todo_write` 仅将格式化清单写入尾部 `tool_result`，绝不污染 System Prompt，在长任务中保持计划聚焦且不破坏前缀缓存。
+
+### 2. 事件溯源、多进程并发安全与可观测性
+- **单一 SQLite WAL 事件库**：所有会话以 append-only 方式写入 `~/.oimate/sessions/sessions.db`，每条事件立即提交，天然支持 `resume`、`sessions`、`trace` 与跨端互通（终端可直接 `resume` 飞书或定时任务会话）。
+- **工具调用严格成对**：无论执行成功、被拒、超时、熔断或 `Ctrl+C` 优雅取消，每个 `tool_call` 必然配对写入唯一一条 `tool_result`，保证任意时刻中断后均可无损恢复。
+- **多进程会话并发守卫**：通过跨进程会话文件锁、`BEGIN IMMEDIATE` 写事务抖动重试与 `(session_id, sequence)` 唯一序号约束，防止 CLI、飞书 IM、SSE 网关与 Cron 同时写入造成静默覆盖。
+- **多厂商 Usage 归一化**：L0 将输入 Token 归一化为 `uncached_input_tokens` / `cache_read_tokens` / `cache_write_tokens` / `output_tokens` 四个互斥分桶，统一兼容 OpenAI、Qwen 与 DeepSeek 缓存读取口径（`cache_write_tokens` 当前固定为 `0`），并支持新一代思考模型全轮 `reasoning_content` 回放（Preserved Thinking）以保持跨轮前缀字节稳定。
+
+### 3. 确定性安全护栏与分层审批
+所有工具调用均经过固定管线：**参数校验 → 写前必读与防陈旧检查（`write_file` / `edit_file`） → Gatekeeper 审批 → 执行 → 超长输出写时落盘（非 `read_file`） → Doom-Loop 检测与写入 `tool_result`**。
+- **双审批模式（`auto` / `manual`）**：
+  - `auto`（默认）：由独立的无前缀 `AutoReviewer` 审查模型评估中低风险写/执行/外部 MCP 调用，安全则自动放行，拿不准或拒绝时 fail-closed 升级为人工确认；
+  - `manual`：每次非只读/非联网默认放行调用弹窗确认（`[y]` 本次允许 / `[n]` 拒绝，无会话级免确认授权）。
+- **硬性底线不可绕过**：危险 Shell 命令正则硬拦截、写前必读与防陈旧检查（`read_tracking`）、`web_fetch` 仅限 `http/https` + 禁 URL 内嵌凭证 + 响应体与重定向跳数上限 + `<untrusted_content>` 不可信边界包裹、Doom-Loop 熔断（同参数连续失败 3 次提醒换策略、5 次终止），以及 `memory`、`save_skill` 与非只读 `cron_manage` 写操作强制人工确认。
+
+### 4. 三层正交的个性化与知识体系
+OIMate 将长期知识清晰拆分为三个互不重叠的维度，零冗余索引、不膨胀提示词：
+
+| 层次 | 载体 | 检索方式 | 典型用途 |
+| :--- | :--- | :--- | :--- |
+| **长期记忆 & Skills** | `~/.oimate/memory/{USER,MEMORY}.md`<br>`~/.oimate/skills/<name>/SKILL.md` | 记忆全文与 Skills 索引进入静态前缀；Skill 正文通过 `load_skill` 按需加载 | 用户偏好、稳定约定、沉淀可复用的工作流 |
+| **历史会话检索** | `~/.oimate/sessions/search_index.db`（从 `sessions.db` 派生） | `session_search`（SQLite FTS5，跨会话检索并按需回溯） | 查找过去做过的排查、命令与结论 |
+| **纯文本笔记混合检索** | `~/.oimate/notes/` + 自定义 `note_dirs` | `notes_search`（三阶段漏斗：FTS5 BM25 + 可选向量余弦 → RRF 融合 → 可选 `/v1/rerank` / `/reranks` 精排） | 精准检索个人 Markdown / 纯文本知识库 |
+
+> 笔记索引库 `~/.oimate/index/notes_index.db` 完全采用 Python 标准库 `sqlite3` + Python 3.12 C 级 `math.sumprod` + `httpx` 实现，零重型 ML 依赖；支持按标题层级切块、增量同步、模型变更指纹校验，以及 `oimate index eval` 离线检索评测（`Hit@K`、`Recall@K`、`MRR`、`nDCG@K`）。
+
+### 5. 生态扩展与全天候多端触达
+- **Stdio MCP Client**：基于官方 `mcp` SDK 接入任意外部 stdio MCP Server，自动做命名空间隔离，且外部工具同样受 Gatekeeper 权限与审批管控。
+- **只读子代理（`subagent`）**：针对大型调研或代码审查派生独立上下文窗口的只读子代理，执行完毕仅回传精炼摘要，避免主会话上下文爆炸，并将子代理 Token 消耗汇总至父会话 `trace`。
+- **统一常驻服务（`oimate serve`：飞书 IM + HTTP+SSE 网关 + Cron）**：
+  - 官方飞书 WebSocket 长连接（无需公网 IP 或 Webhook 域名），流式单卡片原地刷新；
+  - 交互卡片按钮 + 聊天文字快车道（回复 `y`/`n`）双向审批；
+  - 内置可选 **FastAPI HTTP+SSE 远程网关**（`src/oimate/api/`，Bearer Token 鉴权、会话管理、流式对话、异步审批、取消与手动 `/compact`），完整接口说明见 [docs/api.md](docs/api.md) 与 [docs/openapi.json](docs/openapi.json)；
+  - 同进程融合 `CronRunner` 定时任务引擎，支持对话内通过 `cron_manage` 建任务、热加载执行并将结果卡片主动推送回飞书；
+  - 内置 `oimate service install` 一键生成并托管 `systemd`（Linux）或 `launchd`（macOS）开机自启服务。
 
 ---
 
