@@ -90,29 +90,41 @@ This file provides guidance to coding agents when working with code in this repo
 ### 3. 开发阶段不做向后兼容
 - 当前处于早期开发阶段，调整数据结构、配置或会话格式时保持代码简洁，不添加旧格式兼容或迁移逻辑。
 
-## 当前已落地架构（M1）
+## 当前已落地架构
 
-依赖方向严格自上而下（`tests/test_loop_integration.py::test_layer_dependency_boundaries` 强制校验）：
+依赖方向自上而下，L1 与 L0 相互独立（`tests/test_loop_integration.py::test_layer_dependency_boundaries` 校验 `tools/` 不依赖 `providers`/`core`/`session`/`ui`，且 `core`/`session`/`policy` 不依赖 `ui`/`rich`/`prompt_toolkit`）：
 
 - **L0 `src/oimate/providers/`**：模型协议适配层（与 L1 独立）
   - `base.py`：`ModelAdapter` 协议、`Message`、`ToolCall`、`ToolSpec`、`TokenUsage`（`uncached_input_tokens` / `cache_read_tokens` / `cache_write_tokens` / `output_tokens` 互斥分桶 + `prompt_tokens` 属性）
-  - `openai_compat.py`：OpenAI 兼容流式适配，统一归一化 `prompt_tokens_details.cached_tokens` 与 `prompt_cache_hit_tokens`，支持全轮 `reasoning_content` 完整回放（Preserved Thinking）以保持跨轮前缀字节稳定
+  - `openai_compat.py`：OpenAI 兼容流式适配，统一归一化 `prompt_tokens_details.cached_tokens` 与 `prompt_cache_hit_tokens`（`cache_write_tokens` 当前固定为 `0`），支持全轮 `reasoning_content` 完整回放（Preserved Thinking）以保持跨轮前缀字节稳定
+  - `embeddings.py`：OpenAI 兼容 `/v1/embeddings` 与 `/v1/rerank`（兼容显式 `/reranks` 后缀）客户端，以及基于 `math.sumprod` 的本地余弦相似度计算
 - **L1 `src/oimate/tools/`**：无状态工具层（不感知会话，不依赖 L0/L2/L3）
   - `base.py`：`Tool` 协议、`ToolContext`、`ToolResult`、按名称字典序输出的 `ToolRegistry`
-  - `filesystem.py`：`read_file`
-  - `shell.py`：`shell`（异步进程组超时清理）
+  - `filesystem.py`：`read_file`（行号分页）、`write_file`、`edit_file`（精确唯一替换）
+  - `search.py`：`glob`、`grep`
+  - `shell.py`：`shell`（流式输出上限 + 异步进程组超时清理）
+  - `web.py`：`web_search`（Tavily）、`web_fetch`（仅限 `http/https`、禁 URL 内嵌凭证、限体积与重定向跳数、`<untrusted_content>` 包裹）
+  - `memory.py`：`memory`（读写 `~/.oimate/memory/{USER,MEMORY}.md`）
+  - `skills.py`：`load_skill`、`save_skill`（`~/.oimate/skills/<name>/SKILL.md`）
+  - `todo.py`：`todo_write`（无副作用计划清单，写入尾部 `tool_result`）
+  - `mcp.py`：基于官方 `mcp` SDK 的 stdio MCP Client（`mcp__*` 命名空间隔离）
 - **L2 `src/oimate/session/`, `policy/`, `core/`**：核心 Harness 运行时（零 UI/`rich`/`prompt_toolkit` 依赖）
-  - `session/events.py` & `store.py`：Append-only SQLite 会话存储（`~/.oimate/sessions/sessions.db`，标准库 `sqlite3`，WAL 模式，所有会话共用 `events` 表，`(session_id, sequence)` 唯一，支持 `OIMATE_HOME` 覆盖）与 `SessionStore.open` 恢复
-  - `policy/gatekeeper.py`：`allow / ask / deny` 审批与危险 shell 命令硬拦截；"本会话总是允许"仅存进程内存，`resume` 后重置
-  - `core/context.py`：不读磁盘的纯函数消息投影 `project_messages`、静态前缀哈希 `compute_prefix_hash`、动态 `runtime_context` 固化
-  - `core/loop.py`：`AgentLoop` 主循环、事件流 `HarnessEvent`、`tool_call` 与 `tool_result` 严格成对（含拒绝/错误/取消补写）
-- **L3 `src/oimate/ui/`, `cli.py`**：交互与入口层
-  - `ui/terminal.py`：`rich` + `prompt_toolkit` 流式终端、HITL 审批（`y/a/n`）、`/help` `/usage` `/exit`
-  - `cli.py`：`oimate`（agent，带全部内置工具）/ `oimate chat`（纯对话，不带工具，使用 `CHAT_SYSTEM_PROMPT`）/ `oimate resume [session_id]`（按 `session_start.tool_names` 恢复会话原来的模式）
-- **配置 `src/oimate/config.py`**：读取 `~/.oimate/config.toml`（`tomllib`）+ 环境变量（`OIMATE_HOME`、`OIMATE_BASE_URL`、`OIMATE_MODEL`、`OIMATE_API_KEY_ENV`）+ CLI 参数；API Key 仅从环境变量读取。
+  - `session/events.py`, `store.py`, `lock.py`, `search.py`：Append-only SQLite WAL 会话存储（`~/.oimate/sessions/sessions.db`，`PRAGMA user_version`，`(session_id, sequence)` 唯一约束，支持 `OIMATE_HOME` 覆盖）、跨进程文件锁与 `BEGIN IMMEDIATE` 事务重试（`SessionConflictError`）、写时落盘（`sessions/<id>/outputs/<call_id>.txt`），以及派生跨会话 FTS5 索引库 `search_index.db` 与 `session_search` 工具
+  - `policy/gatekeeper.py`, `reviewer.py`, `read_tracking.py`, `doom_loop.py`：`auto`（独立无前缀 `AutoReviewer`，fail-closed 升人工）/ `manual` 双审批模式（仅 `once`/`deny`，无会话级免确认授权）、危险 shell 命令正则硬拦截、`memory` / `save_skill` / 非 `list` `cron_manage` 强制人工确认、写前必读与防陈旧检查、Doom-Loop 熔断（3 次提示 / 5 次终止）
+  - `core/context.py`, `compaction.py`, `rules.py`, `loop.py`：不读磁盘的纯函数消息投影 `project_messages`、静态前缀快照与 `prefix_hash`、动态 `runtime_context` 固化、非破坏式自动/手动压缩（40%/60% 头尾抄本截断）、`AGENTS.md` 加载截断，以及 `AgentLoop` 主循环（`tool_call` 与 `tool_result` 严格成对）
+  - `core/subagent.py`, `cron.py`, `notes_index.py`：只读 `subagent` 隔离与 Token 汇总、声明式 Cron 调度（`jobs.toml`、`state.json`、`CronRunner`、`cron_manage`），以及纯文本笔记三阶段混合检索索引（派生 `notes_index.db`、`notes_search` 与离线评测）
+- **L3 `src/oimate/ui/`, `im/`, `api/`, `eval/`, `cli.py`**：交互、网关、评测与入口层
+  - `ui/terminal.py`, `markdown_stream.py`：`rich` + `prompt_toolkit` 流式终端、Markdown 流式渲染、Thinking 折叠、HITL 审批（`[y] once / [n] deny`）、`/help` `/usage` `/compact` `/thinking [on|off]` `/mode [auto|manual]` `/exit`
+  - `im/feishu.py`, `gateway.py`, `service.py`：飞书官方 WebSocket 长连接、交互卡片与 `y`/`n` 文字双向审批、统一常驻守护（`oimate serve`，`im/state.json`）、`daemon.env` 加载与 `systemd`/`launchd` 服务托管（`oimate service`）
+  - `api/server.py`：可选 FastAPI HTTP+SSE 远程网关（Bearer Token 鉴权、会话管理、流式对话、异步审批、取消与手动压缩；接口文档见 `docs/api.md` 与 `docs/openapi.json`）
+  - `eval/agent.py`, `compaction.py`, `report.py`：12 题端到端 Agent 评测、上下文压缩召回评测、真实会话只读压缩回放、JSON 导出与离线 A/B 对比
+  - `cli.py`：装配全部 16 个内置工具与 CLI 子命令（`oimate`、`chat`、`resume`、`sessions`、`trace`、`eval`、`cron`、`serve`、`service`、`index`；带子命令时通用参数须写在子命令后）
+- **配置 `src/oimate/config.py`**：读取 `~/.oimate/config.toml`（`tomllib` + `pydantic`）+ 环境变量（`OIMATE_HOME`、`OIMATE_BASE_URL`、`OIMATE_MODEL`、`OIMATE_API_KEY_ENV` 及 `OIMATE_SEARCH_*`、`OIMATE_FEISHU_*`、`OIMATE_API_*`、`OIMATE_EMBEDDING_*`、`OIMATE_RERANK_*`）+ CLI 参数；所有密钥与 Token 仅从环境变量读取。
 
 ## 开发与验证命令
 
 - 运行测试：`uv run pytest -v`
 - 代码检查：`uv run ruff check .`
-- 启动对话：`uv run oimate`（agent）、`uv run oimate chat`（纯对话）或 `uv run oimate resume [session_id]`
+- 启动交互：`uv run oimate`（agent）、`uv run oimate chat`（纯对话）、`uv run oimate resume [session_id]`
+- 观测与运维：`uv run oimate sessions [--all] [--reindex]`、`uv run oimate trace [session_id]`、`uv run oimate cron list`、`uv run oimate index status`
+- 常驻与评测：`uv run oimate serve`、`uv run oimate service status`、`uv run oimate eval --suite agent`、`uv run oimate eval --suite compaction`
