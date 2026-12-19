@@ -12,7 +12,7 @@
 
 [中文](README.md) · **English**
 
-[Quick Start](#quick-start) · [Core Design](#core-engineering-highlights) · [Architecture](#architecture) · [Tools & CLI](#built-in-tools--cli-reference) · [Configuration](#full-configuration-example) · [Benchmarks & Logs](#live-evaluation--soak-test-results)
+[Quick Start](#quick-start) · [Features](#feature-overview) · [Core Design](#core-engineering-highlights) · [Architecture](#architecture) · [Tools & CLI](#built-in-tools--cli-reference) · [Configuration](#full-configuration-example) · [Benchmarks & Logs](#live-evaluation--soak-test-results)
 
 </div>
 
@@ -42,6 +42,25 @@
 OIMate intentionally avoids heavy orchestration frameworks (such as LangChain / LangGraph) and heavyweight local ML dependencies (`torch`, `faiss`, etc.). Built with clean, readable Python 3.12 code, its core loop can be read in one sitting while delivering an end-to-end personal assistant workflow — spanning **terminal interaction**, **hybrid local notes retrieval**, **Feishu/Lark IM two-way approvals**, and a **unified background daemon with Cron scheduling**.
 
 > **Real-World Production Soak Test**: Ran continuously for **16.5 hours** on a cloud Ubuntu server (surviving 9h15m and 5h30m idle intervals), completing **38 turns, 135 steps, and 97 tool calls** via mobile Feishu chat (including two 15-step read-only subagent runs) with **0 framework errors** and a **92.3% overall Prefix Cache hit rate** across 8.19M prompt tokens. See the [redacted Feishu soak test log](docs/logs/2026-12-06-im-feishu-session.md).
+
+---
+
+## Feature Overview
+
+Here is a complete at-a-glance map of every capability currently implemented in OIMate; the following **Core Engineering Highlights** section explains how caching, concurrency, safety, and retrieval work under the hood.
+
+| Area | Implemented Capabilities |
+| :--- | :--- |
+| **Multi-Surface Chat & Continuity** | Interactive terminal Agent (`oimate`) and tool-free chat (`oimate chat`); streaming Markdown & collapsible thinking (`/thinking [on\|off]`); cross-surface `resume` (resume Feishu or Cron sessions directly from the terminal); Feishu/Lark WebSocket DM with single-card streaming updates; optional FastAPI HTTP+SSE remote gateway (for desktop launchers/scripts); `OIMATE_HOME` environment isolation |
+| **Filesystem, Search & Shell** | Paginated `read_file`; `write_file` and exact-unique `edit_file`; `glob` pattern matching and `grep` regex search; async `shell` with timeout process-group cleanup; per-session `scratch/` directory and spill-on-write pagination for oversized tool outputs |
+| **Web Research** | `web_search` (Tavily) and `web_fetch` (HTML-to-text fetcher), wrapping all external output inside `<untrusted_content>` boundaries |
+| **Memory, Rules & Knowledge** | Automatic loading of global/workspace `AGENTS.md`; file-backed long-term memory (`USER.md` / `MEMORY.md`) via `memory`; reusable workflows as Skills (`load_skill` / `save_skill`); cross-session FTS5 search (`session_search`); 3-stage hybrid search over plain-text/Markdown notes (`notes_search`) |
+| **Planning, Subagents & MCP** | `todo_write` checklist tracking; isolated read-only `subagent` runs returning concise summaries; standard Stdio MCP client integration with namespace isolation |
+| **Cron & Unified Daemon** | Declarative `~/.oimate/cron/jobs.toml` scheduling with minute-level hot reload; `cron_manage` for creating, listing, pausing, resuming, and removing jobs; `oimate serve` hosting Feishu IM, HTTP+SSE API, and Cron in one process with proactive card push; `oimate service` managing `systemd` / `launchd` auto-start |
+| **Safety & Tiered Approvals** | `auto` (review model + fail-closed human escalation) and `manual` (prompt every write/exec) modes with live `/mode` switching; dangerous shell regex blocking; read-before-write & staleness checks; Doom-Loop circuit breaking; mandatory human confirmation for `memory`, `save_skill`, and non-`list` `cron_manage`; Feishu card buttons + `y`/`n` chat approvals |
+| **Context & Crash Recovery** | Auto and manual `/compact` summarization (preserving raw history and supporting repeated compactions); append-only SQLite WAL event store; cross-process file locks against concurrent overwrites; graceful `Ctrl+C` turn cancellation with resumable logs |
+| **Observability, Ops & Eval** | `sessions` listing and index rebuilding; `trace` timeline, tool latency, subagent rollup, and cache-hit replay; `eval` 12-task agent suite, compaction recall suite, read-only real-session compaction replay, and offline A/B comparison; `index` management and `Hit@K` / `Recall@K` / `MRR` / `nDCG@K` benchmarking |
+| **Models & Secure Config** | Any OpenAI-compatible API (OpenAI, DeepSeek, Qwen, Ollama, etc.) with full `reasoning_content` replay and cross-provider cache-hit normalization; optional `/v1/embeddings` and `/v1/rerank` (or `/reranks`); layered `config.toml` + env + CLI config with all secrets read strictly from env vars |
 
 ---
 

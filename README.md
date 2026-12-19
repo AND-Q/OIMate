@@ -12,7 +12,7 @@
 
 **中文** · [English](README_EN.md)
 
-[快速开始](#快速开始) · [核心设计](#核心工程特性) · [系统架构](#系统架构) · [内置工具与命令](#内置工具与命令速查) · [配置参考](#完整配置示例) · [实测数据](#实测与评测数据)
+[快速开始](#快速开始) · [功能一览](#功能一览) · [核心设计](#核心工程特性) · [系统架构](#系统架构) · [内置工具与命令](#内置工具与命令速查) · [配置参考](#完整配置示例) · [实测数据](#实测与评测数据)
 
 </div>
 
@@ -42,6 +42,25 @@
 OIMate 不依赖 LangChain / LangGraph 等重型编排框架，也不引入 `torch` / `faiss` 等重量级本地机器学习依赖；核心运行时用克制的 Python 3.12 代码实现，主循环一目了然，同时覆盖从**终端交互**、**本地笔记混合检索**到**飞书 IM 双向审批 + 定时任务常驻守护**的完整个人助理闭环。
 
 > **真实生产级实测**：在云端 Ubuntu 服务器上连续驻留 **16.5 小时**（跨日经历 9h15m 与 5h30m 静默），通过手机飞书单聊完成 **38 轮、135 步、97 次工具调用**（含 2 次 15 步只读子代理协同），全程 **0 框架错误**，819 万总输入 Token 实现 **92.3% Prefix Cache 命中率**。详见 [飞书长程实测日志](docs/logs/2026-12-06-im-feishu-session.md)。
+
+---
+
+## 功能一览
+
+下面先用一张表概览 OIMate 当前已落地的全部能力；想了解背后的缓存、并发、安全与检索实现细节，请继续看下一节「核心工程特性」。
+
+| 能力域 | 已实现功能 |
+| :--- | :--- |
+| **多端对话与会话互通** | 交互式终端 Agent（`oimate`）与无工具纯对话（`oimate chat`）；流式 Markdown 渲染与 Thinking 折叠（`/thinking [on\|off]`）；`resume` 跨端恢复（终端可直接续接飞书或定时任务会话）；飞书 WebSocket 单聊与流式单卡片刷新；可选 FastAPI HTTP+SSE 远程网关（供桌面端/脚本接入）；`OIMATE_HOME` 多环境隔离 |
+| **文件、搜索与命令** | `read_file` 行号分页读取；`write_file` 新建/覆写、`edit_file` 精确唯一替换；`glob` 文件模式匹配与 `grep` 正则检索；`shell` 异步执行与超时清理；每会话独立 `scratch/` 临时目录与超长输出落盘分页续读 |
+| **联网调研** | `web_search`（Tavily 联网搜索）与 `web_fetch`（网页正文抓取与纯文本提取），外部结果统一包裹 `<untrusted_content>` 隔离边界 |
+| **记忆、规则与知识库** | 全局与工作区 `AGENTS.md` 自动加载；文件化长期记忆（`USER.md` / `MEMORY.md`）与 `memory` 管理；可复用工作流 Skills（`load_skill` / `save_skill`）；跨历史会话全文检索（`session_search`）；纯文本/Markdown 笔记三阶段混合检索（`notes_search`） |
+| **规划、子代理与 MCP** | `todo_write` 多步任务清单维护；`subagent` 派生独立上下文只读子代理并仅回传精炼摘要；通过标准 Stdio MCP Client 接入外部工具并做命名空间隔离 |
+| **定时任务与常驻后台** | 声明式 `~/.oimate/cron/jobs.toml` 调度与分钟级热加载；对话内通过 `cron_manage` 增删查改与启停；`oimate serve` 单进程统一托管飞书 IM、HTTP+SSE 网关与 Cron 并主动推送结果卡片；`oimate service` 一键管理 `systemd` / `launchd` 开机自启 |
+| **安全护栏与分级审批** | `auto`（审查模型自动放行 + 不确定/拒绝升人工）与 `manual`（逐条确认）双模式，支持 `/mode` 实时切换；危险 Shell 正则硬拦截；写前必读与防陈旧；Doom-Loop 连续失败熔断；`memory`、`save_skill` 及非 `list` `cron_manage` 强制人工确认；飞书交互卡片与 `y`/`n` 文字双向审批 |
+| **上下文与会话恢复** | 上下文接近阈值自动压缩与手动 `/compact`（保留原始历史，支持二次连续压缩）；Append-only SQLite WAL 会话库；多进程文件锁防并发覆盖；`Ctrl+C` 优雅中断且会话始终可恢复 |
+| **可观测、运维与评测** | `sessions` 会话列表与索引重建；`trace` 回放完整时间线、工具耗时、子代理汇总与 Cache 命中率；`eval` 12 题端到端基准、上下文压缩召回评测、真实会话只读压缩回放与离线 A/B 对比；`index` 笔记索引运维与 `Hit@K` / `Recall@K` / `MRR` / `nDCG@K` 离线评测 |
+| **多模型与安全配置** | 任意 OpenAI 兼容模型（OpenAI / DeepSeek / Qwen / Ollama 等），支持推理模型全轮 `reasoning_content` 回放与多厂商 Cache 用量统计；可选 `/v1/embeddings` 与 `/v1/rerank`（或 `/reranks`）；`config.toml` + 环境变量 + CLI 三层配置，所有密钥仅从环境变量读取 |
 
 ---
 
