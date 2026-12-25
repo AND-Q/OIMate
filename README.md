@@ -4,6 +4,7 @@
 
 **极简可控的个人 AI Agent Harness**
 
+[![CI](https://github.com/AND-Q/OIMate/actions/workflows/ci.yml/badge.svg)](https://github.com/AND-Q/OIMate/actions/workflows/ci.yml)
 [![Python](https://img.shields.io/badge/Python-3.12%2B-3776AB?logo=python&logoColor=white)](https://www.python.org/)
 [![uv](https://img.shields.io/badge/Managed%20by-uv-DE5FE9)](https://docs.astral.sh/uv/)
 [![Tests](https://img.shields.io/badge/Tests-239%20passed-2ea44f)](#开发与测试)
