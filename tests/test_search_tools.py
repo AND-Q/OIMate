@@ -9,9 +9,10 @@ import pytest
 
 from oimate.config import PolicyConfig
 from oimate.policy.gatekeeper import ApprovalRequest, ApprovalResponse, Gatekeeper
-from oimate.tools import search
 from oimate.tools.base import ToolContext
 from oimate.tools.search import GlobTool, GrepTool
+from oimate.tools.search import glob as glob_mod
+from oimate.tools.search import grep as grep_mod
 
 
 def _touch(path: Path, text: str = "") -> Path:
@@ -167,7 +168,7 @@ async def test_glob_result_limit_and_scan_cap(
     ctx = ToolContext(workspace=tmp_path)
 
     # 超出返回上限时只展示前 N 条，并在头部与末尾告知总匹配数
-    monkeypatch.setattr(search, "MAX_GLOB_RESULTS", 5)
+    monkeypatch.setattr(glob_mod, "MAX_GLOB_RESULTS", 5)
     res_trunc = await tool.execute({"pattern": "*.py"}, ctx)
     assert not res_trunc.is_error
     lines = res_trunc.content.splitlines()
@@ -176,8 +177,8 @@ async def test_glob_result_limit_and_scan_cap(
     assert "showing first 5 of 12 matches" in lines[-1]
 
     # 超出扫描条目上限时提前终止并提示
-    monkeypatch.setattr(search, "MAX_GLOB_RESULTS", 200)
-    monkeypatch.setattr(search, "MAX_SCANNED_ENTRIES", 4)
+    monkeypatch.setattr(glob_mod, "MAX_GLOB_RESULTS", 200)
+    monkeypatch.setattr(glob_mod, "MAX_SCANNED_ENTRIES", 4)
     res_capped = await tool.execute({"pattern": "*.py"}, ctx)
     assert not res_capped.is_error
     assert "4+" in res_capped.content
@@ -328,7 +329,7 @@ async def test_grep_skips_binary_ignored_oversized_and_symlinks(
     tool = GrepTool()
     ctx = ToolContext(workspace=workspace)
 
-    monkeypatch.setattr(search, "MAX_GREP_FILE_BYTES", 100)
+    monkeypatch.setattr(grep_mod, "MAX_GREP_FILE_BYTES", 100)
     res_dir = await tool.execute({"pattern": "NEEDLE"}, ctx)
     assert not res_dir.is_error
     assert res_dir.content.splitlines()[1:] == ["ok.py:1: NEEDLE here"]
@@ -357,7 +358,7 @@ async def test_grep_line_truncation_match_limit_and_scan_cap(
     tool = GrepTool()
     ctx = ToolContext(workspace=tmp_path)
 
-    monkeypatch.setattr(search, "MAX_GREP_LINE_CHARS", 80)
+    monkeypatch.setattr(grep_mod, "MAX_GREP_LINE_CHARS", 80)
     res_long = await tool.execute({"pattern": "TARGET_TOKEN", "path": "long.txt"}, ctx)
     assert not res_long.is_error
     matched_line = res_long.content.splitlines()[1]
@@ -367,7 +368,7 @@ async def test_grep_line_truncation_match_limit_and_scan_cap(
     # 命中条数上限早停
     for i in range(6):
         _touch(tmp_path / f"f{i}.py", "HIT line 1\nHIT line 2\n")
-    monkeypatch.setattr(search, "MAX_GREP_MATCHES", 3)
+    monkeypatch.setattr(grep_mod, "MAX_GREP_MATCHES", 3)
     res_limit = await tool.execute({"pattern": "HIT", "glob": "*.py"}, ctx)
     assert not res_limit.is_error
     lines = res_limit.content.splitlines()
@@ -376,8 +377,8 @@ async def test_grep_line_truncation_match_limit_and_scan_cap(
     assert "reached 3 match limit" in lines[-1]
 
     # 文件扫描上限提前停止
-    monkeypatch.setattr(search, "MAX_GREP_MATCHES", 100)
-    monkeypatch.setattr(search, "MAX_GREP_SCANNED_FILES", 2)
+    monkeypatch.setattr(grep_mod, "MAX_GREP_MATCHES", 100)
+    monkeypatch.setattr(grep_mod, "MAX_GREP_SCANNED_FILES", 2)
     res_cap = await tool.execute({"pattern": "NEVER_MATCHES", "glob": "*.py"}, ctx)
     assert not res_cap.is_error
     assert "stopped after scanning 2 files" in res_cap.content
