@@ -129,7 +129,10 @@ def build_default_registry(config: Config | None = None) -> ToolRegistry:
             SessionSearchTool(sessions_dir=sessions_dir),
             SubagentTool(config=effective_config),
             TodoWriteTool(),
-            WebFetchTool(),
+            WebFetchTool(
+                timeout_s=effective_config.web_fetch.timeout_s,
+                allow_fake_ip=effective_config.web_fetch.allow_fake_ip,
+            ),
             search_tool,
             ShellTool(),
         ]

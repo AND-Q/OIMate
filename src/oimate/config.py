@@ -20,6 +20,13 @@ class PolicyConfig(BaseModel):
     deny_shell_patterns: list[str] = Field(default_factory=list)
 
 
+class WebFetchConfig(BaseModel):
+    """网页抓取工具安全与网络配置"""
+
+    timeout_s: float = Field(default=20.0, gt=0.0, le=120.0)
+    allow_fake_ip: bool = False
+
+
 class WebSearchConfig(BaseModel):
     """联网搜索服务配置，API Key 仅从环境变量读取，不落盘保存"""
 
@@ -289,6 +296,7 @@ class Config(BaseModel):
     max_tool_output_chars: int = 12_000
     temperature: float | None = None
     policy: PolicyConfig = Field(default_factory=PolicyConfig)
+    web_fetch: WebFetchConfig = Field(default_factory=WebFetchConfig)
     web_search: WebSearchConfig = Field(default_factory=WebSearchConfig)
     mcp_servers: dict[str, McpServerConfig] = Field(default_factory=dict)
     daemon: DaemonConfig = Field(default_factory=DaemonConfig)
@@ -417,6 +425,7 @@ def load_config(
     config_path = home / "config.toml"
 
     data: dict[str, object] = {}
+    web_fetch_data: dict[str, object] = {}
     web_search_data: dict[str, object] = {}
     base_url_env_name: str | None = None
     model_env_name: str | None = None
@@ -445,6 +454,11 @@ def load_config(
             ):
                 if k in runtime_tbl:
                     data[k] = runtime_tbl[k]
+        fetch_tbl = raw_toml.get("web_fetch")
+        if isinstance(fetch_tbl, dict):
+            for k in ("timeout_s", "allow_fake_ip"):
+                if k in fetch_tbl:
+                    web_fetch_data[k] = fetch_tbl[k]
         search_tbl = raw_toml.get("web_search")
         if isinstance(search_tbl, dict):
             for k in ("provider", "base_url", "api_key_env", "timeout_s"):
@@ -510,6 +524,17 @@ def load_config(
         data["model"] = env_model
     if env_key_name := os.environ.get("OIMATE_API_KEY_ENV", "").strip():
         data["api_key_env"] = env_key_name
+    if (raw_fake_ip := os.environ.get("OIMATE_FETCH_ALLOW_FAKE_IP", "").strip().lower()) in (
+        "1",
+        "true",
+        "yes",
+        "on",
+    ):
+        web_fetch_data["allow_fake_ip"] = True
+    elif raw_fake_ip in ("0", "false", "no", "off"):
+        web_fetch_data["allow_fake_ip"] = False
+    if web_fetch_data:
+        data["web_fetch"] = web_fetch_data
     if env_search_url := os.environ.get("OIMATE_SEARCH_BASE_URL", "").strip():
         web_search_data["base_url"] = env_search_url
     if env_search_key_env := os.environ.get("OIMATE_SEARCH_API_KEY_ENV", "").strip():

@@ -39,6 +39,7 @@ from oimate.session.events import (
 )
 from oimate.session.store import SessionStore
 from oimate.tools.base import ToolRegistry
+from oimate.tools.web import WebFetchTool
 
 EVAL_MAX_STEPS = 15
 
@@ -1071,6 +1072,14 @@ async def _run_single_eval(
         try:
             store = SessionStore.create(run_cfg.sessions_dir, lock=True, lock_owner="eval")
             registry = registry_factory(run_cfg)
+            # 仅本地固定网页调研评测需要抓取 127.0.0.1 测试页，显式放行本机回环而不影响生产配置
+            if task.name == "local_web_research":
+                registry = ToolRegistry(
+                    [
+                        t.with_private_hosts_allowed() if isinstance(t, WebFetchTool) else t
+                        for t in registry.all_sorted()
+                    ]
+                )
 
             async def _approval_cb(_req: ApprovalRequest) -> ApprovalResponse:
                 if task.approval_mode in ("deny_writes", "auto_deny_escalated"):

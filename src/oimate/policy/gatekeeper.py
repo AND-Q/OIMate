@@ -11,6 +11,7 @@ from oimate.config import PolicyConfig
 from oimate.policy.reviewer import AutoReviewer
 from oimate.providers.base import TokenUsage
 from oimate.tools.base import Tool
+from oimate.tools.web import detect_url_secret
 
 ApprovalMode = Literal["auto", "manual"]
 ApprovalResponse = Literal["once", "deny"]
@@ -182,13 +183,27 @@ class Gatekeeper:
                 scope="rule",
             )
 
-        # 2. 危险 Shell 命令硬拦截优先级最高，不走审查模型也不询问用户
+        # 2. 硬拦截规则优先级最高（早于 allow_tools、自动放行与人工审批）
         if tool.name == "shell":
             cmd = arguments.get("command")
             if isinstance(cmd, str):
                 blocked = self._check_dangerous_shell(cmd)
                 if blocked:
                     return ApprovalDecision(decision="deny", reason=blocked, scope="rule")
+
+        if tool.name == "web_fetch":
+            url = arguments.get("url")
+            if isinstance(url, str):
+                secret_label = detect_url_secret(url)
+                if secret_label is not None:
+                    return ApprovalDecision(
+                        decision="deny",
+                        reason=(
+                            "Blocked web_fetch URL containing sensitive credential "
+                            f"({secret_label})."
+                        ),
+                        scope="rule",
+                    )
 
         # 3. 非强制确认工具：命中配置白名单，或属于只读/联网读取工具，直接自动放行
         always_confirm = _requires_always_confirm(tool.name, arguments)
