@@ -8,7 +8,7 @@ from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
-from oimate.tools.path_safety import (
+from oimate.tools.filesystem.safety import (
     check_path_read,
     get_home_sensitive_paths,
     is_sensitive_path,

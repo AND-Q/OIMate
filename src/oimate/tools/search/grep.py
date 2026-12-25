@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import Any
 
 from oimate.tools.base import RiskLevel, ToolContext, ToolResult
-from oimate.tools.path_safety import check_path_read
+from oimate.tools.filesystem.safety import check_path_read
 from oimate.tools.search.common import (
     DEFAULT_IGNORED_DIRS,
     compile_glob_patterns,

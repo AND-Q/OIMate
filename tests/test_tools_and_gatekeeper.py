@@ -15,9 +15,11 @@ from oimate.policy.gatekeeper import ApprovalRequest, ApprovalResponse, Gatekeep
 from oimate.policy.read_tracking import FileReadTracker, snapshot_written_file
 from oimate.policy.reviewer import AutoReviewer, parse_review_decision
 from oimate.providers.base import Message, StreamChunk, TokenUsage, ToolSpec
-from oimate.tools import filesystem, shell
+from oimate.tools import shell
 from oimate.tools.base import ToolContext
 from oimate.tools.filesystem import MAX_LINE_CHARS, EditFileTool, ReadFileTool, WriteFileTool
+from oimate.tools.filesystem import edit as fs_edit
+from oimate.tools.filesystem import read as fs_read
 from oimate.tools.memory import MemoryTool
 from oimate.tools.shell import ShellTool
 from oimate.tools.skills import LoadSkillTool, SaveSkillTool
@@ -122,7 +124,7 @@ async def test_read_file_rejects_special_and_oversized_files(
     # 拒绝超过采集上限的超大文件
     big_file = tmp_path / "big.txt"
     big_file.write_text("x" * 200, encoding="utf-8")
-    monkeypatch.setattr(filesystem, "MAX_READ_FILE_BYTES", 100)
+    monkeypatch.setattr(fs_read, "MAX_READ_FILE_BYTES", 100)
     big_res = await tool.execute({"path": "big.txt"}, ctx)
     assert big_res.is_error
     assert "too large" in big_res.content.lower()
@@ -298,7 +300,7 @@ async def test_edit_file_replaces_uniquely_supports_replace_all_and_guards_error
     assert non_utf8.read_bytes() == b"\xff\xfehello"
 
     # 超过大小上限时拒绝编辑
-    monkeypatch.setattr(filesystem, "MAX_READ_FILE_BYTES", 5)
+    monkeypatch.setattr(fs_edit, "MAX_READ_FILE_BYTES", 5)
     big_res = await tool.execute({"path": "app.py", "old_string": "baz", "new_string": "x"}, ctx)
     assert big_res.is_error and "too large" in big_res.content.lower()
 

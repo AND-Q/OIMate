@@ -1,4 +1,4 @@
-"""L1 文件路径安全校验：拦截明文凭证读写、软链接穿透及内部运行状态误写"""
+"""文件系统路径解析与安全校验：拦截明文凭证读写、软链接穿透及内部运行状态误写"""
 
 from __future__ import annotations
 
@@ -30,6 +30,14 @@ _HOME_SENSITIVE_REL_PATHS: tuple[str, ...] = (
     ".netrc",
     ".git-credentials",
 )
+
+
+def resolve_tool_path(raw_path: str, workspace: Path) -> Path:
+    """将相对路径基于 workspace 解析为绝对路径"""
+    p = Path(raw_path).expanduser()
+    if not p.is_absolute():
+        p = workspace / p
+    return p.resolve()
 
 
 def resolve_oimate_home(oimate_home: Path | None = None) -> Path:
