@@ -12,7 +12,11 @@ from pathlib import Path
 from typing import Any
 
 from oimate.tools.base import RiskLevel, ToolContext, ToolResult
-from oimate.tools.filesystem import resolve_tool_path
+from oimate.tools.path_safety import (
+    check_path_read,
+    get_home_sensitive_paths,
+    is_sensitive_path,
+)
 
 # 默认跳过的高噪点构建、缓存与版本控制目录
 DEFAULT_IGNORED_DIRS: frozenset[str] = frozenset(
@@ -56,14 +60,16 @@ _BRACE_GROUP_RE = re.compile(r"\{([^{}]*,[^{}]*)\}")
 def resolve_search_dir(raw_path: Any, workspace: Path) -> tuple[Path | None, str | None]:
     """解析并校验搜索根目录，返回 (解析后的目录路径, 错误信息)"""
     if raw_path is None:
-        root = workspace.expanduser().resolve()
+        root, err = check_path_read(str(workspace), workspace)
         label = str(workspace)
     else:
         if not isinstance(raw_path, str) or not raw_path.strip():
             return None, "Error: 'path' must be a non-empty string."
-        root = resolve_tool_path(raw_path, workspace)
+        root, err = check_path_read(raw_path, workspace)
         label = raw_path
 
+    if err is not None or root is None:
+        return None, err or f"Error: invalid path: {label}"
     if not root.exists():
         return None, f"Error: directory not found: {label}"
     if not root.is_dir():
@@ -95,8 +101,9 @@ def _iter_walk_files(
     *,
     ignored_dirs: frozenset[str] = DEFAULT_IGNORED_DIRS,
 ) -> Iterator[tuple[str, str]]:
-    """按字典序遍历目录下的非软链接文件，原地剪枝忽略目录与软链接目录，并跳过无权限子目录"""
+    """按字典序遍历目录下的非软链接文件，原地剪枝忽略/敏感目录与软链接目录，并跳过敏感文件"""
     root_str = str(root)
+    home_protected = get_home_sensitive_paths()
     for dirpath, dirnames, filenames in os.walk(
         root_str,
         topdown=True,
@@ -106,7 +113,12 @@ def _iter_walk_files(
         dirnames[:] = sorted(
             d
             for d in dirnames
-            if d not in ignored_dirs and not os.path.islink(os.path.join(dirpath, d))
+            if d not in ignored_dirs
+            and not os.path.islink(os.path.join(dirpath, d))
+            and not is_sensitive_path(
+                Path(os.path.join(dirpath, d)),
+                home_protected=home_protected,
+            )
         )
 
         if dirpath == root_str:
@@ -118,6 +130,8 @@ def _iter_walk_files(
         for fname in sorted(filenames):
             full_path = os.path.join(dirpath, fname)
             if os.path.islink(full_path):
+                continue
+            if is_sensitive_path(Path(full_path), home_protected=home_protected):
                 continue
             yield full_path, f"{rel_prefix}{fname}"
 
@@ -410,7 +424,9 @@ def _resolve_grep_target(raw_path: Any, workspace: Path) -> tuple[Path | None, s
     if not isinstance(raw_path, str) or not raw_path.strip():
         return None, "", "Error: 'path' must be a non-empty string."
 
-    target = resolve_tool_path(raw_path, workspace)
+    target, err = check_path_read(raw_path, workspace)
+    if err is not None or target is None:
+        return None, raw_path, err or f"Error: invalid path: {raw_path}"
     if not target.exists():
         return None, raw_path, f"Error: path not found: {raw_path}"
 

@@ -19,6 +19,7 @@ class ToolContext:
     max_output_chars: int = 12_000
     session_id: str | None = None
     call_id: str | None = None
+    oimate_home: Path | None = None
 
 
 @dataclass(frozen=True)

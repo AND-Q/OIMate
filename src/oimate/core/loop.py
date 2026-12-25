@@ -477,6 +477,7 @@ class AgentLoop:
             shell_timeout_s=self.config.shell_timeout_s,
             max_output_chars=self.config.max_tool_output_chars,
             session_id=self.store.session_id,
+            oimate_home=self.config.oimate_home,
         )
         # 步数循环（每轮最多尝试一次自动压缩，避免摘要失败或未缩短时后续步数重复空烧）
         auto_compact_attempted = False

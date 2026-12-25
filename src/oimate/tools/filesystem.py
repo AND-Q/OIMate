@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Any
 
 from oimate.tools.base import RiskLevel, ToolContext, ToolResult
+from oimate.tools.path_safety import check_path_read, check_path_write
 
 # 单次读取文件的大小上限（10 MB），防止误读超大文件撑爆内存
 MAX_READ_FILE_BYTES = 10 * 1024 * 1024
@@ -83,7 +84,13 @@ class ReadFileTool:
                 status="error",
             )
 
-        target = resolve_tool_path(raw_path, ctx.workspace)
+        target, path_err = check_path_read(raw_path, ctx.workspace)
+        if path_err is not None or target is None:
+            return ToolResult(
+                content=path_err or f"Error: invalid path: {raw_path}",
+                is_error=True,
+                status="error",
+            )
         if not target.exists():
             return ToolResult(
                 content=f"Error: file not found: {raw_path}",
@@ -264,7 +271,18 @@ class WriteFileTool:
                 status="error",
             )
 
-        target = resolve_tool_path(raw_path, ctx.workspace)
+        target, path_err = check_path_write(
+            raw_path,
+            ctx.workspace,
+            oimate_home=ctx.oimate_home,
+            session_id=ctx.session_id,
+        )
+        if path_err is not None or target is None:
+            return ToolResult(
+                content=path_err or f"Error: invalid path: {raw_path}",
+                is_error=True,
+                status="error",
+            )
         existed = target.exists()
         if existed:
             if target.is_dir():
@@ -379,7 +397,18 @@ class EditFileTool:
                 status="error",
             )
 
-        target = resolve_tool_path(raw_path, ctx.workspace)
+        target, path_err = check_path_write(
+            raw_path,
+            ctx.workspace,
+            oimate_home=ctx.oimate_home,
+            session_id=ctx.session_id,
+        )
+        if path_err is not None or target is None:
+            return ToolResult(
+                content=path_err or f"Error: invalid path: {raw_path}",
+                is_error=True,
+                status="error",
+            )
         if not target.exists():
             return ToolResult(
                 content=f"Error: file not found: {raw_path}",
