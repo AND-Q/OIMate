@@ -100,17 +100,17 @@ This file provides guidance to coding agents when working with code in this repo
   - `embeddings.py`：OpenAI 兼容 `/v1/embeddings` 与 `/v1/rerank`（兼容显式 `/reranks` 后缀）客户端，以及基于 `math.sumprod` 的本地余弦相似度计算
 - **L1 `src/oimate/tools/`**：无状态工具层（不感知会话，不依赖 L0/L2/L3）
   - `base.py`：`Tool` 协议、`ToolContext`、`ToolResult`、按名称字典序输出的 `ToolRegistry`
-  - `filesystem.py`：`read_file`（行号分页）、`write_file`、`edit_file`（精确唯一替换）
-  - `search.py`：`glob`、`grep`
+  - `filesystem/`（`safety.py`, `read.py`, `write.py`, `edit.py`）：`read_file`（行号分页）、`write_file`、`edit_file`（精确唯一替换），内置基础路径安全防护（凭证文件/家目录凭证路径读写拦截、软链穿透防护与内部状态目录防直接覆写）
+  - `search/`（`common.py`, `glob.py`, `grep.py`）：`glob`、`grep`（复用安全目录遍历与敏感路径跳过）
   - `shell.py`：`shell`（流式输出上限 + 异步进程组超时清理）
-  - `web.py`：`web_search`（Tavily）、`web_fetch`（仅限 `http/https`、禁 URL 内嵌凭证、限体积与重定向跳数、`<untrusted_content>` 包裹）
+  - `web/`（`safety.py`, `fetch.py`, `search.py`）：`web_search`（Tavily）、`web_fetch`（仅限 `http/https`、SSRF 内网/云元数据拦截与直连 IP 绑定防 DNS 重绑定、可选 `allow_fake_ip`、URL 密钥拦截、限体积与重定向每跳复检、`<untrusted_content>` 包裹）
   - `memory.py`：`memory`（读写 `~/.oimate/memory/{USER,MEMORY}.md`）
-  - `skills.py`：`load_skill`、`save_skill`（`~/.oimate/skills/<name>/SKILL.md`）
+  - `skills/`（`store.py`, `load.py`, `save.py`）：`load_skill`、`save_skill`（`~/.oimate/skills/<name>/SKILL.md`）
   - `todo.py`：`todo_write`（无副作用计划清单，写入尾部 `tool_result`）
   - `mcp.py`：基于官方 `mcp` SDK 的 stdio MCP Client（`mcp__*` 命名空间隔离）
 - **L2 `src/oimate/session/`, `policy/`, `core/`**：核心 Harness 运行时（零 UI/`rich`/`prompt_toolkit` 依赖）
   - `session/events.py`, `store.py`, `lock.py`, `search.py`：Append-only SQLite WAL 会话存储（`~/.oimate/sessions/sessions.db`，`PRAGMA user_version`，`(session_id, sequence)` 唯一约束，支持 `OIMATE_HOME` 覆盖）、跨进程文件锁与 `BEGIN IMMEDIATE` 事务重试（`SessionConflictError`）、写时落盘（`sessions/<id>/outputs/<call_id>.txt`），以及派生跨会话 FTS5 索引库 `search_index.db` 与 `session_search` 工具
-  - `policy/gatekeeper.py`, `reviewer.py`, `read_tracking.py`, `doom_loop.py`：`auto`（独立无前缀 `AutoReviewer`，fail-closed 升人工）/ `manual` 双审批模式（仅 `once`/`deny`，无会话级免确认授权）、危险 shell 命令正则硬拦截、`memory` / `save_skill` / 非 `list` `cron_manage` 强制人工确认、写前必读与防陈旧检查、Doom-Loop 熔断（3 次提示 / 5 次终止）
+  - `policy/gatekeeper.py`, `reviewer.py`, `read_tracking.py`, `doom_loop.py`：`auto`（独立无前缀 `AutoReviewer`，fail-closed 升人工）/ `manual` 双审批模式（仅 `once`/`deny`，无会话级免确认授权）、危险 shell 命令正则与 `web_fetch` URL 密钥审批前硬拦截、`memory` / `save_skill` / 非 `list` `cron_manage` 强制人工确认、写前必读与防陈旧检查、Doom-Loop 熔断（3 次提示 / 5 次终止）
   - `core/context.py`, `compaction.py`, `rules.py`, `loop.py`：不读磁盘的纯函数消息投影 `project_messages`、静态前缀快照与 `prefix_hash`、动态 `runtime_context` 固化、非破坏式自动/手动压缩（40%/60% 头尾抄本截断）、`AGENTS.md` 加载截断，以及 `AgentLoop` 主循环（`tool_call` 与 `tool_result` 严格成对）
   - `core/subagent.py`, `cron.py`, `notes_index.py`：只读 `subagent` 隔离与 Token 汇总、声明式 Cron 调度（`jobs.toml`、`state.json`、`CronRunner`、`cron_manage`），以及纯文本笔记三阶段混合检索索引（派生 `notes_index.db`、`notes_search` 与离线评测）
 - **L3 `src/oimate/ui/`, `im/`, `api/`, `eval/`, `cli.py`**：交互、网关、评测与入口层
@@ -119,7 +119,7 @@ This file provides guidance to coding agents when working with code in this repo
   - `api/server.py`：可选 FastAPI HTTP+SSE 远程网关（Bearer Token 鉴权、会话管理、流式对话、异步审批、取消与手动压缩；接口文档见 `docs/api.md` 与 `docs/openapi.json`）
   - `eval/agent.py`, `compaction.py`, `report.py`：12 题端到端 Agent 评测、上下文压缩召回评测、真实会话只读压缩回放、JSON 导出与离线 A/B 对比
   - `cli.py`：装配全部 16 个内置工具与 CLI 子命令（`oimate`、`chat`、`resume`、`sessions`、`trace`、`eval`、`cron`、`serve`、`service`、`index`；带子命令时通用参数须写在子命令后）
-- **配置 `src/oimate/config.py`**：读取 `~/.oimate/config.toml`（`tomllib` + `pydantic`）+ 环境变量（`OIMATE_HOME`、`OIMATE_BASE_URL`、`OIMATE_MODEL`、`OIMATE_API_KEY_ENV` 及 `OIMATE_SEARCH_*`、`OIMATE_FEISHU_*`、`OIMATE_API_*`、`OIMATE_EMBEDDING_*`、`OIMATE_RERANK_*`）+ CLI 参数；所有密钥与 Token 仅从环境变量读取。
+- **配置 `src/oimate/config.py`**：读取 `~/.oimate/config.toml`（`tomllib` + `pydantic`）+ 环境变量（`OIMATE_HOME`、`OIMATE_BASE_URL`、`OIMATE_MODEL`、`OIMATE_API_KEY_ENV` 及 `OIMATE_FETCH_ALLOW_FAKE_IP`、`OIMATE_SEARCH_*`、`OIMATE_FEISHU_*`、`OIMATE_API_*`、`OIMATE_EMBEDDING_*`、`OIMATE_RERANK_*`）+ CLI 参数；所有密钥与 Token 仅从环境变量读取。
 
 ## 开发与验证命令
 

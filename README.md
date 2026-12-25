@@ -7,7 +7,7 @@
 [![CI](https://github.com/AND-Q/OIMate/actions/workflows/ci.yml/badge.svg)](https://github.com/AND-Q/OIMate/actions/workflows/ci.yml)
 [![Python](https://img.shields.io/badge/Python-3.12%2B-3776AB?logo=python&logoColor=white)](https://www.python.org/)
 [![uv](https://img.shields.io/badge/Managed%20by-uv-DE5FE9)](https://docs.astral.sh/uv/)
-[![Tests](https://img.shields.io/badge/Tests-239%20passed-2ea44f)](#开发与测试)
+[![Tests](https://img.shields.io/badge/Tests-247%20passed-2ea44f)](#开发与测试)
 [![Ruff](https://img.shields.io/badge/Lint-Ruff-D7FF64?logo=ruff&logoColor=black)](https://docs.astral.sh/ruff/)
 [![Architecture](https://img.shields.io/badge/Architecture-4--Layer%20Strict-0969DA)](#系统架构)
 
@@ -189,7 +189,7 @@ OIMate 遵循**自上而下的四层单向依赖架构**（L1 与 L0 相互独�
 ### 3. 确定性安全护栏与分层审批
 所有工具调用均经过固定管线：**参数校验 → 写前必读与防陈旧检查（`write_file` / `edit_file`） → Gatekeeper 审批 → 执行 → 超长输出写时落盘（非 `read_file`） → Doom-Loop 检测与写入 `tool_result`**。
 - **双审批模式（`auto` / `manual`）**：`auto` 由独立无前缀 `AutoReviewer` 评估中低风险写/执行/外部 MCP 调用，拿不准或拒绝时 fail-closed 升级人工；`manual` 逐条弹窗确认（仅 `[y]` once / `[n]` deny，无会话级免确认授权）。
-- **硬性底线不可绕过**：危险 Shell 正则硬拦截、写前必读与防陈旧（`read_tracking`）、`web_fetch` 仅限 `http/https` + 禁 URL 内嵌凭证 + 响应体/重定向跳数上限 + `<untrusted_content>` 包裹、Doom-Loop 熔断（3 次提醒 / 5 次终止），以及 `memory`、`save_skill` 与非 `list` `cron_manage` 强制人工确认。
+- **硬性底线不可绕过**：危险 Shell 正则与 `web_fetch` URL 密钥审批前硬拦截、基础路径安全（凭证文件/家目录凭证读写拦截与内部状态写保护）、写前必读与防陈旧（`read_tracking`）、`web_fetch` SSRF 内网/云元数据拦截 + 防 DNS 重绑定 + 重定向每跳复检 + `<untrusted_content>` 包裹、Doom-Loop 熔断（3 次提醒 / 5 次终止），以及 `memory`、`save_skill` 与非 `list` `cron_manage` 强制人工确认。
 
 ### 4. 三层正交的个性化与知识体系
 
@@ -268,7 +268,7 @@ uv run oimate trace [id]         # 回放执行时间线、耗时与 Prefix Cach
 | | `glob` / `grep` | `read` | 快速文件模式匹配与正则内容检索 |
 | **命令执行** | `shell` | `exec` | 异步进程组执行，支持超时清理与危险命令硬拦截 |
 | **联网能力** | `web_search` | `network` | 对接 Tavily 搜索 API（`TAVILY_API_KEY`） |
-| | `web_fetch` | `network` | 抓取网页并转纯文本，限 `http/https`、禁内嵌凭证、限体积/跳数并包裹 `<untrusted_content>` |
+| | `web_fetch` | `network` | 抓取网页并转纯文本，SSRF/DNS 重绑定防护、URL 密钥拦截、限体积/跳数并包裹 `<untrusted_content>` |
 | **知识与记忆** | `memory` | `write` | 读写 `~/.oimate/memory/{USER,MEMORY}.md`（强制人工确认） |
 | | `load_skill` / `save_skill` | `read` / `write` | 按需加载 Skill 正文，或沉淀可复用工作流（写入强制确认） |
 | | `session_search` | `read` | 跨历史会话 SQLite FTS5 全文检索与按需翻页 |
@@ -422,7 +422,7 @@ src/oimate/
 ├── core/                             # L2: loop, context, compaction, rules, subagent, cron, notes_index
 ├── session/                          # L2: events, store (WAL), lock (多进程锁), search (FTS5)
 ├── policy/                           # L2: gatekeeper, reviewer, read_tracking, doom_loop
-├── tools/                            # L1: filesystem, search, shell, web, memory, skills, todo, mcp
+├── tools/                            # L1: filesystem/, search/, web/, skills/, shell, memory, todo, mcp
 └── providers/                        # L0: base, openai_compat, embeddings (/v1/embeddings & /v1/rerank|/reranks)
 ```
 
@@ -433,14 +433,14 @@ src/oimate/
 ## 开发与测试
 
 ```bash
-uv run pytest -v      # 运行全部 239 项单元测试与不变量集成测试（MockModelAdapter，零 API 成本）
+uv run pytest -v      # 运行全部 247 项单元测试与不变量集成测试（MockModelAdapter，零 API 成本）
 uv run ruff check .   # 代码风格与静态检查
 ```
 
 自动化测试覆盖全部核心工程不变量：
 - L1（`tools/`）与 L2（`core/`、`session/`、`policy/`）AST 依赖边界守卫（`test_layer_dependency_boundaries`）
 - 静态前缀字节级不变性、非破坏式压缩安全边界切分、`tool_call` / `tool_result` 严格成对与中断恢复
-- 写前必读与防陈旧、URL 协议与重定向/体积限制、Doom-Loop 熔断、`AutoReviewer` 审查降级
+- 写前必读与防陈旧、基础路径凭证/内部状态防护、`web_fetch` SSRF/DNS 绑定/URL 密钥拦截与重定向限制、Doom-Loop 熔断、`AutoReviewer` 审查降级
 - 多进程会话文件锁与 `(session_id, sequence)` 唯一约束并发冲突、Stdio MCP 生命周期、FastAPI HTTP+SSE 网关与 OpenAPI 文档一致性、飞书卡片与文字审批桥、笔记三阶段检索与离线指标计算
 
 ---
@@ -448,5 +448,5 @@ uv run ruff check .   # 代码风格与静态检查
 ## 当前边界与说明
 
 - **模型协议**：面向 OpenAI 兼容协议（OpenAI / DeepSeek / Qwen / Ollama 等），向量与精排分别对接标准 `/v1/embeddings` 与 `/v1/rerank`（兼容显式 `/reranks` 后缀）。
-- **隔离边界**：当前通过应用层确定性护栏（危险命令正则硬拦截、写前必读与防陈旧、`web_fetch` 协议与 `<untrusted_content>` 包裹、模型/人工分级审批）保障安全，**尚未内置路径凭证黑名单、工具输出自动脱敏、`web_fetch` 私网 SSRF 拦截、审批后二次写盘复查，以及 OS 级容器或 `sandbox-exec` 沙箱**（均在 [docs/todo.md](docs/todo.md) 规划跟踪中）；执行不受信任脚本时请在独立工作区或容器内运行。
+- **隔离边界**：当前通过应用层确定性护栏（危险命令正则与 URL 密钥审批前硬拦截、基础凭证路径与内部状态保护、写前必读与防陈旧、`web_fetch` SSRF/防 DNS 重绑定与 `<untrusted_content>` 包裹、模型/人工分级审批）保障安全，**尚未内置工具输出自动脱敏、审批后二次写盘复查，以及 OS 级容器或 `sandbox-exec` 沙箱**（均在 [docs/todo.md](docs/todo.md) 规划跟踪中）；执行不受信任脚本时请在独立工作区或容器内运行。
 - **更多文档**：远程接口见 [docs/api.md](docs/api.md) 与 [docs/openapi.json](docs/openapi.json)；早期架构设计见 [docs/OIMate.md](docs/OIMate.md)，待办与演进路线见 [docs/todo.md](docs/todo.md)。

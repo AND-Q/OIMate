@@ -7,7 +7,7 @@
 [![CI](https://github.com/AND-Q/OIMate/actions/workflows/ci.yml/badge.svg)](https://github.com/AND-Q/OIMate/actions/workflows/ci.yml)
 [![Python](https://img.shields.io/badge/Python-3.12%2B-3776AB?logo=python&logoColor=white)](https://www.python.org/)
 [![uv](https://img.shields.io/badge/Managed%20by-uv-DE5FE9)](https://docs.astral.sh/uv/)
-[![Tests](https://img.shields.io/badge/Tests-239%20passed-2ea44f)](#development--testing)
+[![Tests](https://img.shields.io/badge/Tests-247%20passed-2ea44f)](#development--testing)
 [![Ruff](https://img.shields.io/badge/Lint-Ruff-D7FF64?logo=ruff&logoColor=black)](https://docs.astral.sh/ruff/)
 [![Architecture](https://img.shields.io/badge/Architecture-4--Layer%20Strict-0969DA)](#architecture)
 
@@ -189,7 +189,7 @@ Model: `deepseek-v4.1-flash-1214` (full Preserved Thinking replay) · Cold-start
 ### 3. Deterministic Safety Guardrails & Tiered Approval
 Every tool call passes through a fixed pipeline: **schema validation → read-before-write & staleness check (`write_file` / `edit_file`) → Gatekeeper approval → execution → spill-on-write (non-`read_file`) → Doom-Loop check & `tool_result` persistence**.
 - **Dual Approval Modes (`auto` / `manual`)**: `auto` uses a standalone prefix-free `AutoReviewer` model and fails closed to human confirmation when uncertain or denied; `manual` prompts for every write/exec call (`[y]` allow once / `[n]` deny; no session-wide allowlist).
-- **Non-Bypassable Guardrails**: Dangerous shell regex blocking, `read_tracking` staleness checks, `web_fetch` `http/https`-only + no embedded URL credentials + size/redirect caps + `<untrusted_content>` wrapper, Doom-Loop circuit breaking (hint after 3 identical failures, stop after 5), and mandatory human confirmation for `memory`, `save_skill`, and non-`list` `cron_manage`.
+- **Non-Bypassable Guardrails**: Pre-approval blocking for dangerous shell patterns and secret-bearing `web_fetch` URLs, credential path & internal-state write protection, `read_tracking` staleness checks, `web_fetch` SSRF/DNS-rebinding protection + per-hop redirect validation + `<untrusted_content>` wrapper, Doom-Loop circuit breaking (hint after 3 identical failures, stop after 5), and mandatory human confirmation for `memory`, `save_skill`, and non-`list` `cron_manage`.
 
 ### 4. Three Orthogonal Layers of Personalization & Knowledge
 
@@ -268,7 +268,7 @@ The registry emits tool schemas in deterministic lexicographical order to preser
 | | `glob` / `grep` | `read` | Fast filename pattern matching and regex content search |
 | **Execution** | `shell` | `exec` | Async process-group execution with timeout cleanup and denylist checks |
 | **Web** | `web_search` | `network` | Tavily web search (`TAVILY_API_KEY`) |
-| | `web_fetch` | `network` | HTML-to-text fetcher (`http/https` only, no URL credentials, size/redirect limits, `<untrusted_content>`) |
+| | `web_fetch` | `network` | HTML-to-text fetcher (SSRF/DNS-rebinding & URL-secret blocking, size/redirect limits, `<untrusted_content>`) |
 | **Knowledge** | `memory` | `write` | Read/write `~/.oimate/memory/{USER,MEMORY}.md` (mandatory confirmation) |
 | | `load_skill` / `save_skill` | `read` / `write` | On-demand skill loading and workflow distillation into `SKILL.md` |
 | | `session_search` | `read` | Cross-session SQLite FTS5 search & paginated reading |
@@ -422,7 +422,7 @@ src/oimate/
 ├── core/                             # L2: loop, context, compaction, rules, subagent, cron, notes_index
 ├── session/                          # L2: events, store (WAL), lock (multi-process), search (FTS5)
 ├── policy/                           # L2: gatekeeper, reviewer, read_tracking, doom_loop
-├── tools/                            # L1: filesystem, search, shell, web, memory, skills, todo, mcp
+├── tools/                            # L1: filesystem/, search/, web/, skills/, shell, memory, todo, mcp
 └── providers/                        # L0: base, openai_compat, embeddings (/v1/embeddings & /v1/rerank|/reranks)
 ```
 
@@ -433,14 +433,14 @@ src/oimate/
 ## Development & Testing
 
 ```bash
-uv run pytest -v      # Run all 239 unit & invariant integration tests (MockModelAdapter, zero API cost)
+uv run pytest -v      # Run all 247 unit & invariant integration tests (MockModelAdapter, zero API cost)
 uv run ruff check .   # Lint and static checks
 ```
 
 The test suite enforces core engineering invariants automatically:
 - AST dependency boundary checks for `tools/` and L2 (`core/`, `session/`, `policy/`) (`test_layer_dependency_boundaries`)
 - Byte-exact static prefix invariance, safe compaction boundaries, strict `tool_call`/`tool_result` pairing & cancellation recovery
-- Read-before-write & staleness checks, URL scheme/redirect/size guards, Doom-Loop circuit breaking, and `AutoReviewer` escalation
+- Read-before-write & staleness checks, credential path & internal-state guards, `web_fetch` SSRF/DNS-pinning/URL-secret & redirect guards, Doom-Loop circuit breaking, and `AutoReviewer` escalation
 - Multi-process session locks & `(session_id, sequence)` conflict detection, Stdio MCP lifecycle, FastAPI HTTP+SSE gateway & OpenAPI doc sync, Feishu card/text approval bridge, and 3-stage notes retrieval + offline metrics
 
 ---
@@ -448,5 +448,5 @@ The test suite enforces core engineering invariants automatically:
 ## Current Scope & Limitations
 
 - **Model Protocol**: Targets OpenAI-compatible APIs (OpenAI, DeepSeek, Qwen, Ollama, etc.), with optional `/v1/embeddings` and `/v1/rerank` (plus explicit `/reranks` suffix) adapters.
-- **Execution Isolation**: Relies on application-layer guardrails (dangerous shell regex blocking, read-before-write & staleness checks, `web_fetch` scheme & `<untrusted_content>` guards, and tiered model/human approval) and **does not yet bundle path/credential denylists, automatic tool-output redaction, private-IP SSRF blocking, post-approval write re-checks, or an OS-level container / `sandbox-exec` sandbox** (tracked in [docs/todo.md](docs/todo.md)). Run untrusted scripts inside an isolated directory or container.
+- **Execution Isolation**: Relies on application-layer guardrails (pre-approval blocking for dangerous shell commands and secret-bearing URLs, credential path & internal-state protection, read-before-write & staleness checks, `web_fetch` SSRF/DNS-rebinding & `<untrusted_content>` guards, and tiered model/human approval) and **does not yet bundle automatic tool-output redaction, post-approval write re-checks, or an OS-level container / `sandbox-exec` sandbox** (tracked in [docs/todo.md](docs/todo.md)). Run untrusted scripts inside an isolated directory or container.
 - **Further Reading**: Remote API reference is in [docs/api.md](docs/api.md) and [docs/openapi.json](docs/openapi.json); early design notes are in [docs/OIMate.md](docs/OIMate.md) and the active roadmap is in [docs/todo.md](docs/todo.md) (in Chinese).
