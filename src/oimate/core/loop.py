@@ -572,18 +572,21 @@ class AgentLoop:
                         tool_name=call.name,
                         arguments=call.arguments,
                     )
-                    # 真正处理这个调用，它返回之前，一定已经写好了这个调用的 tool_result
-                    # 它返回一个 _ToolStepOutcome，里面包含 approval、finish 和是否熔断
-                    result_ev = await self._execute_single_call(
+                    # 审批落库后立刻产出 ToolApprovalEvent，再执行工具并产出 _ToolStepOutcome
+                    result_ev: _ToolStepOutcome | None = None
+                    async for step_ev in self._execute_single_call(
                         call, tool_ctx, doom_loop, user_message=user_text
-                    )
+                    ):
+                        if isinstance(step_ev, ToolApprovalEvent):
+                            if step_ev.reviewer_usage is not None:
+                                turn_usage = turn_usage + step_ev.reviewer_usage
+                            yield step_ev
+                        else:
+                            result_ev = step_ev
 
+                    assert result_ev is not None
                     completed_ids.add(call.id)
 
-                    if result_ev.approval is not None:
-                        if result_ev.approval.reviewer_usage is not None:
-                            turn_usage = turn_usage + result_ev.approval.reviewer_usage
-                        yield result_ev.approval
                     if result_ev.finish.subagent_usage is not None:
                         turn_usage = turn_usage + result_ev.finish.subagent_usage
                     yield result_ev.finish
@@ -677,7 +680,6 @@ class AgentLoop:
         is_error: bool,
         status: ToolStatus,
         duration_ms: int = 0,
-        approval: ToolApprovalEvent | None = None,
         risk_level: RiskLevel | None = None,
         artifact_path: str | None = None,
         subagent_usage: TokenUsage | None = None,
@@ -730,7 +732,6 @@ class AgentLoop:
             else None
         )
         return _ToolStepOutcome(
-            approval=approval,
             finish=ToolFinishEvent(
                 call_id=ev.call_id,
                 tool_name=ev.tool_name,
@@ -754,28 +755,30 @@ class AgentLoop:
         doom_loop: DoomLoopDetector,
         *,
         user_message: str = "",
-    ) -> _ToolStepOutcome:
+    ) -> AsyncIterator[ToolApprovalEvent | _ToolStepOutcome]:
         # 第1种情况：参数不合法
         if "__parse_error__" in call.arguments:
             msg = f"Error: invalid tool arguments: {call.arguments['__parse_error__']}"
-            return self._finalize_tool_result(
+            yield self._finalize_tool_result(
                 call=call,
                 doom_loop=doom_loop,
                 content=msg,
                 is_error=True,
                 status="error",
             )
+            return
         # 第2种情况：工具不存在
         tool = self.registry.get(call.name)
         if tool is None:
             msg = f"Error: unknown tool '{call.name}'."
-            return self._finalize_tool_result(
+            yield self._finalize_tool_result(
                 call=call,
                 doom_loop=doom_loop,
                 content=msg,
                 is_error=True,
                 status="error",
             )
+            return
 
         # 到这里，一定可以找到工具了
         # 写前必读与防陈旧检查放在审批之前，避免未读或文件已变时先弹窗打扰用户
@@ -788,7 +791,7 @@ class AgentLoop:
                     call.name, raw_path, self.workspace
                 )
                 if block_reason is not None:
-                    return self._finalize_tool_result(
+                    yield self._finalize_tool_result(
                         call=call,
                         doom_loop=doom_loop,
                         content=block_reason,
@@ -796,8 +799,9 @@ class AgentLoop:
                         status="error",
                         risk_level=tool.risk_level,
                     )
+                    return
 
-        # 审批
+        # 审批完成后立刻落库并 yield，避免长耗时工具执行期间客户端状态卡在待确认
         decision = await self.gatekeeper.authorize(
             call_id=call.id,
             tool=tool,
@@ -816,7 +820,7 @@ class AgentLoop:
                 reviewer_usage=decision.reviewer_usage,
             )
         )
-        approval_ev = ToolApprovalEvent(
+        yield ToolApprovalEvent(
             call_id=call.id,
             tool_name=call.name,
             decision=decision.decision,
@@ -828,15 +832,15 @@ class AgentLoop:
         # 被拒绝
         if not decision.permitted:
             content = f"Tool call denied ({decision.decision}): {decision.reason}"
-            return self._finalize_tool_result(
+            yield self._finalize_tool_result(
                 call=call,
                 doom_loop=doom_loop,
                 content=content,
                 is_error=True,
                 status="denied",
-                approval=approval_ev,
                 risk_level=tool.risk_level,
             )
+            return
 
         # 执行工具（注入当前 call_id 供子代理建立父子调用追溯链）
         call_ctx = replace(tool_ctx, call_id=call.id)
@@ -890,14 +894,13 @@ class AgentLoop:
                 self.config.max_tool_output_chars,
             )
 
-        return self._finalize_tool_result(
+        yield self._finalize_tool_result(
             call=call,
             doom_loop=doom_loop,
             content=content,
             is_error=is_error,
             status=status,
             duration_ms=duration_ms,
-            approval=approval_ev,
             risk_level=tool.risk_level,
             artifact_path=artifact_path,
             subagent_usage=subagent_usage,
@@ -944,8 +947,7 @@ def _build_spilled_preview(content: str, artifact_path: Path, max_chars: int) ->
 
 @dataclass(frozen=True)
 class _ToolStepOutcome:
-    """单次工具调用的处理结果，打包要交给 UI 的事件，由 run_turn 依次 yield"""
+    """单次工具调用执行结束后的结果，交由 run_turn 产出 finish 并检查熔断"""
 
-    approval: ToolApprovalEvent | None
     finish: ToolFinishEvent
     doom_loop_reason: str | None = None

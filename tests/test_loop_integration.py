@@ -16,7 +16,14 @@ from oimate.core.context import (
     compute_prefix_hash,
     project_messages,
 )
-from oimate.core.loop import AgentLoop, CompactionNoticeEvent, TurnDoneEvent, TurnErrorEvent
+from oimate.core.loop import (
+    AgentLoop,
+    CompactionNoticeEvent,
+    ToolApprovalEvent,
+    ToolFinishEvent,
+    TurnDoneEvent,
+    TurnErrorEvent,
+)
 from oimate.policy.gatekeeper import ApprovalRequest, ApprovalResponse, Gatekeeper
 from oimate.policy.reviewer import AutoReviewer
 from oimate.providers.base import TokenUsage, ToolCall
@@ -29,7 +36,7 @@ from oimate.session.events import (
     ToolResultEvent,
 )
 from oimate.session.store import SPILL_WRAP_WIDTH, SessionStore
-from oimate.tools.base import ToolContext, ToolRegistry
+from oimate.tools.base import RiskLevel, ToolContext, ToolRegistry, ToolResult
 from oimate.tools.filesystem import EditFileTool, ReadFileTool, WriteFileTool
 from oimate.tools.memory import MemoryTool
 from oimate.tools.shell import ShellTool
@@ -1432,6 +1439,66 @@ async def test_agent_loop_auto_review_persists_usage_without_polluting_messages(
     second_req = main_provider.recorded_requests[1]
     assert all("RISK CLASSIFICATION" not in m.content for m in second_req.messages)
     assert any("auto_ok" in m.content for m in second_req.messages if m.role == "tool")
+
+
+async def test_tool_approval_emitted_before_tool_execution_completes(tmp_path: Path) -> None:
+    """审批通过后应立刻产出 ToolApprovalEvent，而不必等待长耗时工具执行完成"""
+    workspace = tmp_path / "ws"
+    workspace.mkdir()
+    cfg = _make_config(tmp_path)
+    store = SessionStore.create(cfg.sessions_dir, session_id="approval-before-exec")
+
+    allow_finish = asyncio.Event()
+    executed = asyncio.Event()
+
+    class _SlowTool:
+        name = "slow_exec"
+        description = "Waits for a signal before finishing."
+        parameters = {"type": "object", "properties": {}, "additionalProperties": False}
+        risk_level: RiskLevel = "exec"
+
+        async def execute(self, arguments: dict[str, object], ctx: ToolContext) -> ToolResult:
+            executed.set()
+            await allow_finish.wait()
+            return ToolResult(content="done")
+
+    async def allow_once(_req: ApprovalRequest) -> ApprovalResponse:
+        return "once"
+
+    provider = MockModelAdapter(
+        [
+            MockTurn(
+                tool_calls=[ToolCall(id="call_slow", name="slow_exec", arguments={})],
+                stop_reason="tool_calls",
+            ),
+            MockTurn(content="All finished."),
+        ]
+    )
+    loop = AgentLoop(
+        provider=provider,
+        store=store,
+        registry=ToolRegistry([_SlowTool()]),
+        gatekeeper=Gatekeeper(cfg.policy, approval_callback=allow_once),
+        workspace=workspace,
+        config=cfg,
+    )
+
+    seen_approval_before_finish = False
+    async with asyncio.timeout(2.0):
+        async for ev in loop.run_turn("run slow tool"):
+            if isinstance(ev, ToolApprovalEvent):
+                # 此时工具尚未进入执行，证明 ToolApprovalEvent 在工具执行前即被推送
+                assert ev.decision == "ask_approved"
+                assert not executed.is_set()
+                seen_approval_before_finish = True
+                allow_finish.set()
+            elif isinstance(ev, ToolFinishEvent):
+                assert seen_approval_before_finish
+                assert executed.is_set()
+                assert ev.status == "ok"
+
+    assert seen_approval_before_finish
+    assert executed.is_set()
 
 
 def test_layer_dependency_boundaries() -> None:
