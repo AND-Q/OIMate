@@ -7,7 +7,7 @@
 [![CI](https://github.com/AND-Q/OIMate/actions/workflows/ci.yml/badge.svg)](https://github.com/AND-Q/OIMate/actions/workflows/ci.yml)
 [![Python](https://img.shields.io/badge/Python-3.12%2B-3776AB?logo=python&logoColor=white)](https://www.python.org/)
 [![uv](https://img.shields.io/badge/Managed%20by-uv-DE5FE9)](https://docs.astral.sh/uv/)
-[![Tests](https://img.shields.io/badge/Tests-247%20passed-2ea44f)](#开发与测试)
+[![Tests](https://img.shields.io/badge/Tests-248%20passed-2ea44f)](#开发与测试)
 [![Ruff](https://img.shields.io/badge/Lint-Ruff-D7FF64?logo=ruff&logoColor=black)](https://docs.astral.sh/ruff/)
 [![Architecture](https://img.shields.io/badge/Architecture-4--Layer%20Strict-0969DA)](#系统架构)
 
@@ -433,7 +433,7 @@ src/oimate/
 ## 开发与测试
 
 ```bash
-uv run pytest -v      # 运行全部 247 项单元测试与不变量集成测试（MockModelAdapter，零 API 成本）
+uv run pytest -v      # 运行全部 248 项单元测试与不变量集成测试（MockModelAdapter，零 API 成本）
 uv run ruff check .   # 代码风格与静态检查
 ```
 
