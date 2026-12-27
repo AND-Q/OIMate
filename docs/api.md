@@ -83,7 +83,9 @@ Authorization: Bearer <OIMATE_API_TOKEN>
     "model": "deepseek-v4.1-flash-1017",
     "workspace": "/root/OIMate",
     "approval_mode": "auto",
-    "tools_count": 16
+    "tools_count": 16,
+    "context_window": 1048576,
+    "compact_threshold": 0.8
   }
   ```
 
@@ -94,6 +96,8 @@ Authorization: Bearer <OIMATE_API_TOKEN>
 | `workspace` | `string` | 服务端默认工作区绝对路径 |
 | `approval_mode` | `"auto" \| "manual"` | 服务端默认审批模式 |
 | `tools_count` | `integer` | `agent` 模式当前可用工具总数（内置工具 + 已连接 MCP 工具） |
+| `context_window` | `integer` | 服务端配置的模型上下文窗口大小（单位：Token） |
+| `compact_threshold` | `number` | 自动触发上下文压缩的窗口占比阈值（如 `0.8` 表示 80%） |
 
 ---
 
@@ -199,6 +203,12 @@ Authorization: Bearer <OIMATE_API_TOKEN>
       "prompt_tokens": 14050,
       "cache_hit_rate": 0.4737
     },
+    "context": {
+      "tokens": 6842,
+      "window": 1048576,
+      "compact_threshold": 0.8,
+      "usage_ratio": 0.0065
+    },
     "turns": [
       {
         "sequence": 2,
@@ -274,13 +284,14 @@ Authorization: Bearer <OIMATE_API_TOKEN>
 | `tool_approval` | Gatekeeper 审批得出最终结论 | `{"call_id": str, "tool_name": str, "decision": "allow"\|"auto_approved"\|"ask_approved"\|"ask_denied"\|"deny", "reason": str, "scope": "once"\|"rule"}` |
 | `tool_finish` | 工具执行结束（含被拒/超时/报错/子代理摘要） | `{"call_id": str, "tool_name": str, "status": "ok"\|"error"\|"denied"\|"timeout"\|"cancelled", "is_error": bool, "duration_ms": int, "preview": str, "artifact_path": str\|null, "subagent_session_id": str\|null, "subagent_label": str\|null, "subagent_steps": int\|null}` |
 | `compaction` | 本轮触发了自动上下文压缩 | `{"status": "compacted"\|"skipped", "tokens_before": int, "tokens_after": int, "reason": str}` |
-| `turn_done` | 本轮正常结束（终结帧） | `{"steps": int, "stop_reason": str, "usage": TokenUsage}` |
+| `turn_done` | 本轮正常结束（终结帧） | `{"steps": int, "stop_reason": str, "usage": TokenUsage, "context": ContextStatus}` |
 | `turn_cancelled` | 本轮因 `/cancel` 或断连被取消（终结帧） | `{"session_id": str, "turn_id": str}` |
 | `error` | 执行期间出现错误（如模型接口异常、内部错误） | `{"code": str, "message": str}` |
 
 > **说明**：
 > - `tool_finish.preview` 为单行裁剪预览（最多 400 字符）；若触发超长输出落盘，`artifact_path` 为云端落盘路径。
 > - `TokenUsage` 结构统一为：`{"uncached_input_tokens": int, "cache_read_tokens": int, "cache_write_tokens": int, "output_tokens": int, "prompt_tokens": int, "cache_hit_rate": float}`（`cache_hit_rate` 为 `0.0..1.0` 四位小数，如 `0.9234` 表示 `92.34%`）。
+> - `ContextStatus` 结构统一为：`{"tokens": int, "window": int, "compact_threshold": float, "usage_ratio": float}`，其中 `tokens` 与服务端自动压缩、`/compact` 同口径（按当前投影上下文与工具定义估算，压缩后会立刻下降），`usage_ratio` 为 `round(tokens / window, 4)`。
 
 ---
 
@@ -348,7 +359,13 @@ Authorization: Bearer <OIMATE_API_TOKEN>
     "reason": "",
     "not_shorter": false,
     "warnings": [],
-    "prefix_hash": "9a1b2c3d4e5f6789"
+    "prefix_hash": "9a1b2c3d4e5f6789",
+    "context": {
+      "tokens": 3100,
+      "window": 1048576,
+      "compact_threshold": 0.8,
+      "usage_ratio": 0.003
+    }
   }
   ```
 
@@ -362,6 +379,7 @@ Authorization: Bearer <OIMATE_API_TOKEN>
 | `not_shorter` | `boolean` | 压缩后是否未比压缩前更短 |
 | `warnings` | `string[]` | 重载规则/记忆时的可选告警列表 |
 | `prefix_hash` | `string` | 压缩后当前生效的静态前缀短哈希 |
+| `context` | `ContextStatus` | 压缩后的当前活跃上下文窗口占用估算 |
 
 - **错误**：`404 session_not_found`、`409 session_busy`（当前有轮次在跑）、`409 session_locked`（被外部进程持锁）、`500 session_corrupted`。
 

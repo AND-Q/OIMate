@@ -733,6 +733,9 @@
           "prefix_hash": {
             "type": "string",
             "title": "Prefix Hash"
+          },
+          "context": {
+            "$ref": "#/components/schemas/ContextStatusPayload"
           }
         },
         "type": "object",
@@ -744,10 +747,40 @@
           "reason",
           "not_shorter",
           "warnings",
-          "prefix_hash"
+          "prefix_hash",
+          "context"
         ],
         "title": "CompactSessionResponse",
         "description": "手动触发上下文压缩的响应"
+      },
+      "ContextStatusPayload": {
+        "properties": {
+          "tokens": {
+            "type": "integer",
+            "title": "Tokens"
+          },
+          "window": {
+            "type": "integer",
+            "title": "Window"
+          },
+          "compact_threshold": {
+            "type": "number",
+            "title": "Compact Threshold"
+          },
+          "usage_ratio": {
+            "type": "number",
+            "title": "Usage Ratio"
+          }
+        },
+        "type": "object",
+        "required": [
+          "tokens",
+          "window",
+          "compact_threshold",
+          "usage_ratio"
+        ],
+        "title": "ContextStatusPayload",
+        "description": "当前会话活跃上下文窗口的 Token 估算与占用比例"
       },
       "CreateSessionRequest": {
         "properties": {
@@ -845,6 +878,14 @@
           "tools_count": {
             "type": "integer",
             "title": "Tools Count"
+          },
+          "context_window": {
+            "type": "integer",
+            "title": "Context Window"
+          },
+          "compact_threshold": {
+            "type": "number",
+            "title": "Compact Threshold"
           }
         },
         "type": "object",
@@ -853,7 +894,9 @@
           "model",
           "workspace",
           "approval_mode",
-          "tools_count"
+          "tools_count",
+          "context_window",
+          "compact_threshold"
         ],
         "title": "HealthResponse",
         "description": "健康检查响应"
@@ -1032,6 +1075,9 @@
           "usage": {
             "$ref": "#/components/schemas/UsagePayload"
           },
+          "context": {
+            "$ref": "#/components/schemas/ContextStatusPayload"
+          },
           "turns": {
             "items": {
               "$ref": "#/components/schemas/TurnHistoryItem"
@@ -1054,6 +1100,7 @@
           "approval_mode",
           "tool_names",
           "usage",
+          "context",
           "turns"
         ],
         "title": "SessionDetailResponse",

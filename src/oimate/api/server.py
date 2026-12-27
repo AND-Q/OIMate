@@ -21,7 +21,13 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel, Field, field_validator
 
 from oimate.config import Config, PolicyConfig
-from oimate.core.context import CHAT_SYSTEM_PROMPT, DEFAULT_SYSTEM_PROMPT
+from oimate.core.compaction import estimate_request_tokens
+from oimate.core.context import (
+    CHAT_SYSTEM_PROMPT,
+    DEFAULT_SYSTEM_PROMPT,
+    project_messages,
+    tool_specs_from_registry,
+)
 from oimate.core.loop import (
     AgentLoop,
     CompactionNoticeEvent,
@@ -40,7 +46,7 @@ from oimate.policy.gatekeeper import (
     Gatekeeper,
 )
 from oimate.policy.reviewer import AutoReviewer
-from oimate.providers.base import ModelAdapter, TokenUsage
+from oimate.providers.base import ModelAdapter, TokenUsage, ToolSpec
 from oimate.session.events import (
     AssistantMessageEvent,
     SessionEvent,
@@ -121,6 +127,15 @@ class UsagePayload(BaseModel):
     cache_hit_rate: float
 
 
+class ContextStatusPayload(BaseModel):
+    """当前会话活跃上下文窗口的 Token 估算与占用比例"""
+
+    tokens: int
+    window: int
+    compact_threshold: float
+    usage_ratio: float
+
+
 class HealthResponse(BaseModel):
     """健康检查响应"""
 
@@ -129,6 +144,8 @@ class HealthResponse(BaseModel):
     workspace: str
     approval_mode: ApprovalMode
     tools_count: int
+    context_window: int
+    compact_threshold: float
 
 
 class SessionSummaryItem(BaseModel):
@@ -201,6 +218,7 @@ class SessionDetailResponse(BaseModel):
     approval_mode: ApprovalMode
     tool_names: list[str]
     usage: UsagePayload
+    context: ContextStatusPayload
     turns: list[TurnHistoryItem]
 
 
@@ -231,6 +249,7 @@ class CompactSessionResponse(BaseModel):
     not_shorter: bool
     warnings: list[str]
     prefix_hash: str
+    context: ContextStatusPayload
 
 
 @dataclass
@@ -423,6 +442,22 @@ class ApiRuntime:
             registry.register(tool)
         return registry
 
+    def _context_status_dict(
+        self,
+        events: Sequence[SessionEvent],
+        tool_specs: Sequence[ToolSpec],
+    ) -> dict[str, Any]:
+        """按与自动压缩一致的口径估算当前投影上下文 Token 数与窗口占用比"""
+        tokens = estimate_request_tokens(project_messages(list(events)), tool_specs)
+        window = self.config.context_window
+        ratio = round(tokens / window, 4) if window > 0 else 0.0
+        return {
+            "tokens": tokens,
+            "window": window,
+            "compact_threshold": self.config.compact_threshold,
+            "usage_ratio": ratio,
+        }
+
     def health_payload(self) -> dict[str, Any]:
         """返回网关健康检查与运行元信息"""
         registry = self._build_registry("agent")
@@ -432,6 +467,8 @@ class ApiRuntime:
             "workspace": str(self.workspace),
             "approval_mode": self.config.policy.approval_mode,
             "tools_count": len(registry.all_sorted()),
+            "context_window": self.config.context_window,
+            "compact_threshold": self.config.compact_threshold,
         }
 
     def list_sessions_payload(
@@ -485,13 +522,19 @@ class ApiRuntime:
         return {"sessions": items}
 
     def get_session_payload(self, session_id: str) -> dict[str, Any]:
-        """无锁只读加载指定会话详情与历史轮次"""
+        """无锁只读加载指定会话详情、历史轮次与当前上下文占用"""
         store = SessionStore.open(self.config.sessions_dir, session_id, lock=False)
         mode = self._session_approval_modes.get(
             session_id,
             self.config.policy.approval_mode,
         )
-        return _summarize_session_detail(store.events, default_approval_mode=mode)
+        detail = _summarize_session_detail(store.events, default_approval_mode=mode)
+        registry = self._build_registry(detail["mode"])
+        detail["context"] = self._context_status_dict(
+            store.events,
+            tool_specs_from_registry(registry),
+        )
+        return detail
 
     def create_session(self, req: CreateSessionRequest) -> dict[str, Any]:
         """创建新会话并冻结静态前缀写入 session_start 事件"""
@@ -663,6 +706,10 @@ class ApiRuntime:
                 "not_shorter": outcome.not_shorter,
                 "warnings": list(outcome.warnings),
                 "prefix_hash": loop.active_prefix_hash(),
+                "context": self._context_status_dict(
+                    store.events,
+                    tool_specs_from_registry(registry),
+                ),
             }
         finally:
             store.close()
@@ -727,6 +774,7 @@ class ApiRuntime:
         effective_ws = saved_ws.resolve() if saved_ws.is_dir() else self.workspace
         provider = self._provider_factory(self.config)
         registry = self._build_registry(session_mode)
+        tool_specs = tool_specs_from_registry(registry)
         queue: asyncio.Queue[tuple[str, dict[str, Any]] | None] = asyncio.Queue()
         turn_id = f"turn_{secrets.token_hex(6)}"
 
@@ -873,6 +921,10 @@ class ApiRuntime:
                                     "steps": event.steps,
                                     "stop_reason": event.stop_reason,
                                     "usage": _usage_to_dict(event.usage),
+                                    "context": self._context_status_dict(
+                                        store.events,
+                                        tool_specs,
+                                    ),
                                 },
                             )
                         )

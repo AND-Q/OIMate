@@ -226,6 +226,8 @@ async def test_auth_and_health_endpoint(tmp_path: Path) -> None:
         assert body["model"] == "mock-model"
         assert body["approval_mode"] == "auto"
         assert body["tools_count"] == 2
+        assert body["context_window"] == runtime.config.context_window
+        assert body["compact_threshold"] == runtime.config.compact_threshold
 
         # 默认关闭公网文档端点，避免泄露接口定义
         assert (await client.get("/docs")).status_code == 404
@@ -300,6 +302,10 @@ async def test_session_lifecycle_chat_and_agent_sse_stream(tmp_path: Path) -> No
         assert done_payload["steps"] == 2
         assert done_payload["usage"]["cache_read_tokens"] == 100
         assert done_payload["usage"]["prompt_tokens"] == 230
+        assert done_payload["context"]["window"] == runtime.config.context_window
+        assert done_payload["context"]["compact_threshold"] == runtime.config.compact_threshold
+        assert done_payload["context"]["tokens"] > 0
+        assert 0.0 <= done_payload["context"]["usage_ratio"] <= 1.0
 
         # 3. 创建 chat 会话（验证空工具集）
         r_chat = await client.post(
@@ -339,6 +345,7 @@ async def test_session_lifecycle_chat_and_agent_sse_stream(tmp_path: Path) -> No
         assert detail["turns"][0]["assistant_message"] == "File says: hello from server"
         assert detail["turns"][0]["tools"][0]["tool_name"] == "read_file"
         assert detail["turns"][0]["tools"][0]["status"] == "ok"
+        assert detail["context"] == done_payload["context"]
 
 
 async def test_manual_approval_bridge_approve_and_deny(tmp_path: Path) -> None:
@@ -612,6 +619,16 @@ async def test_manual_compact_endpoint_compacted_skipped_and_conflict(tmp_path: 
         assert body["status"] == "compacted"
         assert body["tokens_before"] > body["tokens_after"] > 0
         assert body["prefix_hash"]
+        assert body["context"]["tokens"] == body["tokens_after"]
+        assert body["context"]["window"] == runtime.config.context_window
+        assert body["context"]["compact_threshold"] == runtime.config.compact_threshold
+        assert body["context"]["usage_ratio"] == round(
+            body["tokens_after"] / runtime.config.context_window, 4
+        )
+
+        # 压缩后查询会话详情，context.tokens 与刚压缩后的估算完全一致
+        detail_after = (await client.get(f"/v1/sessions/{sid}", headers=_auth_headers())).json()
+        assert detail_after["context"] == body["context"]
 
         store = SessionStore.open(cfg.sessions_dir, sid, lock=False)
         assert any(isinstance(ev, CompactionEvent) for ev in store.events)
