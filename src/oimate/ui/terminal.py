@@ -51,11 +51,12 @@ from oimate.ui.markdown_stream import MarkdownStreamRenderer
 
 if TYPE_CHECKING:
     from oimate.core.cron import CronJobConfig, CronRunRecord
-    from oimate.core.notes_index import ModeEvalSummary, NotesIndexStatus, NotesSearchResponse
+    from oimate.core.notes_index import NotesIndexStatus, NotesSearchResponse
     from oimate.eval import (
         CompactionEvalReport,
         EvalComparisonSummary,
         EvalSuiteReport,
+        ModeEvalSummary,
         SessionCompactionReplayResult,
     )
 

@@ -414,7 +414,7 @@ api_key_env = "SILICONFLOW_API_KEY"
 ```text
 src/oimate/
 ├── cli.py                            # L3: 全部 CLI 子命令与默认工具装配
-├── eval/                             # L3: 12 题端到端评测、上下文压缩召回评测与 A/B 对比
+├── eval/                             # L3: 12 题端到端评测、上下文压缩召回评测、检索评测与 A/B 对比
 ├── config.py                         # Pydantic 配置加载与环境变量覆盖
 ├── ui/                               # L3: Rich + prompt_toolkit 终端与流式 Markdown 渲染
 ├── im/                               # L3: 飞书长连接通道、双向审批网关、systemd/launchd 托管

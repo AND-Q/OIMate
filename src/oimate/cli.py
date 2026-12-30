@@ -35,8 +35,6 @@ from oimate.core.notes_index import (
     RetrievalMode,
     build_embedding_adapter,
     build_rerank_adapter,
-    evaluate_notes_index,
-    load_eval_cases,
 )
 from oimate.core.subagent import SubagentTool
 from oimate.eval import (
@@ -45,6 +43,8 @@ from oimate.eval import (
     agent_report_to_dict,
     compaction_report_to_dict,
     compare_eval_files,
+    evaluate_notes_index,
+    load_eval_cases,
     replay_session_compaction,
     resolve_pricing,
     run_compaction_eval_suite,

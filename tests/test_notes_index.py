@@ -16,13 +16,15 @@ from oimate.core.notes_index import (
     NotesHybridIndex,
     NotesSearchTool,
     chunk_note_text,
+)
+from oimate.core.subagent import SUBAGENT_ALLOWED_TOOLS
+from oimate.eval.retrieval import (
     compute_mrr,
     compute_ndcg_at_k,
     compute_recall_at_k,
     evaluate_notes_index,
     load_eval_cases,
 )
-from oimate.core.subagent import SUBAGENT_ALLOWED_TOOLS
 from oimate.providers.embedding import (
     OpenAICompatEmbeddingAdapter,
     decode_vector,

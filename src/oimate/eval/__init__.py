@@ -1,4 +1,4 @@
-"""L3 评测包：端到端 Agent 套件、上下文压缩召回评测、JSON 报告与 A/B 差异对比"""
+"""L3 评测包：端到端 Agent 套件、上下文压缩召回评测、笔记检索评测、JSON 报告与 A/B 差异对比"""
 
 from oimate.eval.agent import (
     BUILTIN_EVAL_TASKS,
@@ -41,6 +41,15 @@ from oimate.eval.report import (
     usage_to_dict,
     write_eval_json,
 )
+from oimate.eval.retrieval import (
+    ModeEvalSummary,
+    RetrievalEvalCase,
+    compute_mrr,
+    compute_ndcg_at_k,
+    compute_recall_at_k,
+    evaluate_notes_index,
+    load_eval_cases,
+)
 
 __all__ = [
     "BUILTIN_COMPACTION_CASES",
@@ -62,14 +71,21 @@ __all__ = [
     "EvalTask",
     "EvalTaskSummary",
     "FIXTURE_PAGES",
+    "ModeEvalSummary",
     "ModelPricing",
+    "RetrievalEvalCase",
     "SPILL_EXPECTED_TOKEN",
     "SessionCompactionReplayResult",
     "agent_report_to_dict",
     "compaction_report_to_dict",
     "compare_eval_files",
     "compare_eval_json",
+    "compute_mrr",
+    "compute_ndcg_at_k",
+    "compute_recall_at_k",
     "estimate_cost_usd",
+    "evaluate_notes_index",
+    "load_eval_cases",
     "replay_session_compaction",
     "resolve_pricing",
     "run_compaction_eval_suite",
