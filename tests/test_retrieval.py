@@ -20,11 +20,6 @@ from oimate.eval.retrieval import (
     evaluate_notes_index,
     load_eval_cases,
 )
-from oimate.notes_index import (
-    NotesHybridIndex,
-    NotesSearchTool,
-    chunk_note_text,
-)
 from oimate.providers.embedding import (
     OpenAICompatEmbeddingAdapter,
     decode_vector,
@@ -35,6 +30,11 @@ from oimate.providers.embedding import (
 from oimate.providers.rerank import (
     OpenAICompatRerankAdapter,
     RerankItem,
+)
+from oimate.retrieval import (
+    NotesHybridIndex,
+    NotesSearchTool,
+    chunk_note_text,
 )
 from oimate.tools.base import ToolContext
 

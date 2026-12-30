@@ -14,14 +14,6 @@ from pathlib import Path
 from typing import Any, Literal
 
 from oimate.config import Config
-from oimate.notes_index.chunking import (
-    NoteChunkDraft,
-    build_chunk_context_text,
-    chunk_note_text,
-    discover_note_files,
-    read_utf8_note,
-    sha256_text,
-)
 from oimate.providers.embedding import (
     EmbeddingAdapter,
     decode_vector,
@@ -29,6 +21,14 @@ from oimate.providers.embedding import (
     encode_vector,
 )
 from oimate.providers.rerank import RerankAdapter
+from oimate.retrieval.chunking import (
+    NoteChunkDraft,
+    build_chunk_context_text,
+    chunk_note_text,
+    discover_note_files,
+    read_utf8_note,
+    sha256_text,
+)
 from oimate.storage.fts import build_fts_query, make_snippet, prepare_fts_text
 from oimate.storage.lock import (
     FileLock,

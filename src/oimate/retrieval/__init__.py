@@ -1,6 +1,6 @@
 """L2 纯文本笔记混合检索包：Markdown 分块、SQLite FTS5 + 向量 RRF + 精排索引与 notes_search 工具"""
 
-from oimate.notes_index.chunking import (
+from oimate.retrieval.chunking import (
     DEFAULT_CHUNK_MAX_CHARS,
     DEFAULT_CHUNK_OVERLAP_CHARS,
     MAX_NOTE_FILE_BYTES,
@@ -10,7 +10,7 @@ from oimate.notes_index.chunking import (
     build_chunk_context_text,
     chunk_note_text,
 )
-from oimate.notes_index.index import (
+from oimate.retrieval.index import (
     DEFAULT_SEARCH_LIMIT,
     MAX_SEARCH_LIMIT,
     MAX_SNIPPET_CHARS,
@@ -25,7 +25,7 @@ from oimate.notes_index.index import (
     NoteSyncStats,
     RetrievalMode,
 )
-from oimate.notes_index.tool import (
+from oimate.retrieval.tool import (
     NotesSearchTool,
     build_embedding_adapter,
     build_rerank_adapter,

@@ -6,14 +6,14 @@ import sqlite3
 from typing import Any
 
 from oimate.config import Config
-from oimate.notes_index.index import (
+from oimate.providers.embedding import EmbeddingAdapter, OpenAICompatEmbeddingAdapter
+from oimate.providers.rerank import OpenAICompatRerankAdapter, RerankAdapter
+from oimate.retrieval.index import (
     DEFAULT_SEARCH_LIMIT,
     MAX_SEARCH_LIMIT,
     NotesHybridIndex,
     NotesSearchResponse,
 )
-from oimate.providers.embedding import EmbeddingAdapter, OpenAICompatEmbeddingAdapter
-from oimate.providers.rerank import OpenAICompatRerankAdapter, RerankAdapter
 from oimate.storage.lock import SessionStorageError
 from oimate.tools.base import RiskLevel, ToolContext, ToolResult
 

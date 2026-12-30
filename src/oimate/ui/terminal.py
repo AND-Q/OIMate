@@ -58,7 +58,7 @@ if TYPE_CHECKING:
         ModeEvalSummary,
         SessionCompactionReplayResult,
     )
-    from oimate.notes_index import NotesIndexStatus, NotesSearchResponse
+    from oimate.retrieval import NotesIndexStatus, NotesSearchResponse
 
 
 def _format_local_timestamp(raw_iso: str) -> str:

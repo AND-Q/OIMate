@@ -421,7 +421,7 @@ src/oimate/
 ├── api/                              # L3: FastAPI HTTP+SSE 远程网关（鉴权、流式对话、异步审批）
 ├── core/                             # L2: loop, context, compaction, rules, subagent
 ├── cron/                             # L2: schedule, store (jobs.toml/state.json), runner, tool
-├── notes_index/                      # L2: chunking, index (FTS5 + 向量 RRF + 精排), tool
+├── retrieval/                        # L2: chunking, index (FTS5 + 向量 RRF + 精排), tool
 ├── session/                          # L2: events, store (WAL), search (FTS5)
 ├── storage/                          # L2: lock (多进程锁), sqlite (WAL 事务重试), fts (CJK FTS5 辅助)
 ├── policy/                           # L2: gatekeeper, reviewer, read_tracking, doom_loop

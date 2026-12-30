@@ -59,16 +59,16 @@ from oimate.gateway import (
     service_status,
     uninstall_service,
 )
-from oimate.notes_index import (
+from oimate.policy.gatekeeper import Gatekeeper
+from oimate.policy.reviewer import AutoReviewer
+from oimate.providers.openai_compat import OpenAICompatAdapter
+from oimate.retrieval import (
     NotesHybridIndex,
     NotesSearchTool,
     RetrievalMode,
     build_embedding_adapter,
     build_rerank_adapter,
 )
-from oimate.policy.gatekeeper import Gatekeeper
-from oimate.policy.reviewer import AutoReviewer
-from oimate.providers.openai_compat import OpenAICompatAdapter
 from oimate.session.events import SessionStartEvent
 from oimate.session.search import SessionSearchIndex, SessionSearchTool
 from oimate.session.store import SessionStore, list_sessions

@@ -414,16 +414,19 @@ api_key_env = "SILICONFLOW_API_KEY"
 ```text
 src/oimate/
 ├── cli.py                            # L3: All CLI subcommands & default registry wiring
-├── eval/                             # L3: 12-task agent eval, compaction recall eval & A/B compare
+├── eval/                             # L3: 12-task agent eval, compaction recall eval, retrieval eval & A/B compare
 ├── config.py                         # Pydantic config schema & env overrides
 ├── ui/                               # L3: Rich + prompt_toolkit streaming terminal
-├── im/                               # L3: Feishu WS channel, approval gateway, systemd/launchd
+├── gateway/                          # L3: Unified daemon (oimate serve), Feishu WS channel & systemd/launchd
 ├── api/                              # L3: FastAPI HTTP+SSE gateway (auth, streaming, async approvals)
-├── core/                             # L2: loop, context, compaction, rules, subagent, cron, notes_index
-├── session/                          # L2: events, store (WAL), lock (multi-process), search (FTS5)
+├── core/                             # L2: loop, context, compaction, rules, subagent
+├── cron/                             # L2: schedule, store (jobs.toml/state.json), runner, tool
+├── retrieval/                        # L2: chunking, index (FTS5 + vector RRF + rerank), tool
+├── session/                          # L2: events, store (WAL), search (FTS5)
+├── storage/                          # L2: lock (multi-process), sqlite (WAL tx retry), fts (CJK FTS5)
 ├── policy/                           # L2: gatekeeper, reviewer, read_tracking, doom_loop
 ├── tools/                            # L1: filesystem/, search/, web/, skills/, shell, memory, todo, mcp
-└── providers/                        # L0: base, openai_compat, embeddings (/v1/embeddings & /v1/rerank|/reranks)
+└── providers/                        # L0: base, openai_compat, embedding (/v1/embeddings), rerank (/v1/rerank|/reranks)
 ```
 
 </details>

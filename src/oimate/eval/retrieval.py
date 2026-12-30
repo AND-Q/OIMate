@@ -11,9 +11,9 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from oimate.notes_index import MAX_SEARCH_LIMIT, NotesHybridIndex, RetrievalMode
 from oimate.providers.embedding import EmbeddingAdapter
 from oimate.providers.rerank import RerankAdapter
+from oimate.retrieval import MAX_SEARCH_LIMIT, NotesHybridIndex, RetrievalMode
 
 
 @dataclass(frozen=True)
