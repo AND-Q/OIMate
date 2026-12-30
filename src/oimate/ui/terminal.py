@@ -50,8 +50,7 @@ from oimate.tools.mcp import MCP_TOOL_PREFIX, parse_mcp_server_name
 from oimate.ui.markdown_stream import MarkdownStreamRenderer
 
 if TYPE_CHECKING:
-    from oimate.core.cron import CronJobConfig, CronRunRecord
-    from oimate.core.notes_index import NotesIndexStatus, NotesSearchResponse
+    from oimate.cron import CronJobConfig, CronRunRecord
     from oimate.eval import (
         CompactionEvalReport,
         EvalComparisonSummary,
@@ -59,6 +58,7 @@ if TYPE_CHECKING:
         ModeEvalSummary,
         SessionCompactionReplayResult,
     )
+    from oimate.notes_index import NotesIndexStatus, NotesSearchResponse
 
 
 def _format_local_timestamp(raw_iso: str) -> str:

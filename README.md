@@ -419,7 +419,9 @@ src/oimate/
 ├── ui/                               # L3: Rich + prompt_toolkit 终端与流式 Markdown 渲染
 ├── im/                               # L3: 飞书长连接通道、双向审批网关、systemd/launchd 托管
 ├── api/                              # L3: FastAPI HTTP+SSE 远程网关（鉴权、流式对话、异步审批）
-├── core/                             # L2: loop, context, compaction, rules, subagent, cron, notes_index/
+├── core/                             # L2: loop, context, compaction, rules, subagent
+├── cron/                             # L2: schedule, store (jobs.toml/state.json), runner, tool
+├── notes_index/                      # L2: chunking, index (FTS5 + 向量 RRF + 精排), tool
 ├── session/                          # L2: events, store (WAL), search (FTS5)
 ├── storage/                          # L2: lock (多进程锁), sqlite (WAL 事务重试), fts (CJK FTS5 辅助)
 ├── policy/                           # L2: gatekeeper, reviewer, read_tracking, doom_loop

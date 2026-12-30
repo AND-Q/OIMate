@@ -12,11 +12,6 @@ import pytest
 
 from oimate.cli import _run_async, build_default_registry, parse_args
 from oimate.config import Config, EmbeddingConfig, RerankConfig, RetrievalConfig, load_config
-from oimate.core.notes_index import (
-    NotesHybridIndex,
-    NotesSearchTool,
-    chunk_note_text,
-)
 from oimate.core.subagent import SUBAGENT_ALLOWED_TOOLS
 from oimate.eval.retrieval import (
     compute_mrr,
@@ -24,6 +19,11 @@ from oimate.eval.retrieval import (
     compute_recall_at_k,
     evaluate_notes_index,
     load_eval_cases,
+)
+from oimate.notes_index import (
+    NotesHybridIndex,
+    NotesSearchTool,
+    chunk_note_text,
 )
 from oimate.providers.embedding import (
     OpenAICompatEmbeddingAdapter,

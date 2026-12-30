@@ -17,7 +17,7 @@ from rich.console import Console
 
 from oimate import cli
 from oimate.config import Config, DaemonConfig, FeishuConfig, ImConfig, PolicyConfig, load_config
-from oimate.core.cron import CronJobConfig, CronManageTool, create_cron_job
+from oimate.cron import CronJobConfig, CronManageTool, create_cron_job
 from oimate.im.feishu import (
     FeishuChannel,
     build_approval_card,

@@ -13,7 +13,7 @@ from rich.console import Console
 from oimate import cli
 from oimate.config import Config, PolicyConfig
 from oimate.core.context import DEFAULT_SYSTEM_PROMPT, compute_prefix_hash, tool_specs_from_registry
-from oimate.core.cron import (
+from oimate.cron import (
     MAX_HISTORY_RECORDS,
     CronJobConfig,
     CronManageTool,

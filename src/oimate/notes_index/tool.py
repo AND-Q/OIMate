@@ -6,7 +6,7 @@ import sqlite3
 from typing import Any
 
 from oimate.config import Config
-from oimate.core.notes_index.index import (
+from oimate.notes_index.index import (
     DEFAULT_SEARCH_LIMIT,
     MAX_SEARCH_LIMIT,
     NotesHybridIndex,

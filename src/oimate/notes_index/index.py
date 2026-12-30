@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import Any, Literal
 
 from oimate.config import Config
-from oimate.core.notes_index.chunking import (
+from oimate.notes_index.chunking import (
     NoteChunkDraft,
     build_chunk_context_text,
     chunk_note_text,

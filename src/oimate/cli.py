@@ -19,7 +19,9 @@ from rich.markup import escape as escape_markup
 from oimate.api import ApiRuntime, serve_api
 from oimate.config import Config, load_config, resolve_oimate_home
 from oimate.core.context import CHAT_SYSTEM_PROMPT, DEFAULT_SYSTEM_PROMPT
-from oimate.core.cron import (
+from oimate.core.loop import AgentLoop
+from oimate.core.subagent import SubagentTool
+from oimate.cron import (
     JOBS_FILENAME,
     CronManageTool,
     CronRunner,
@@ -28,15 +30,6 @@ from oimate.core.cron import (
     remove_cron_job,
     set_cron_job_enabled,
 )
-from oimate.core.loop import AgentLoop
-from oimate.core.notes_index import (
-    NotesHybridIndex,
-    NotesSearchTool,
-    RetrievalMode,
-    build_embedding_adapter,
-    build_rerank_adapter,
-)
-from oimate.core.subagent import SubagentTool
 from oimate.eval import (
     CompactionCaseResult,
     EvalRunResult,
@@ -65,6 +58,13 @@ from oimate.im import (
     run_unified_daemon,
     service_status,
     uninstall_service,
+)
+from oimate.notes_index import (
+    NotesHybridIndex,
+    NotesSearchTool,
+    RetrievalMode,
+    build_embedding_adapter,
+    build_rerank_adapter,
 )
 from oimate.policy.gatekeeper import Gatekeeper
 from oimate.policy.reviewer import AutoReviewer
