@@ -97,7 +97,8 @@ This file provides guidance to coding agents when working with code in this repo
 - **L0 `src/oimate/providers/`**：模型协议适配层（与 L1 独立）
   - `base.py`：`ModelAdapter` 协议、`Message`、`ToolCall`、`ToolSpec`、`TokenUsage`（`uncached_input_tokens` / `cache_read_tokens` / `cache_write_tokens` / `output_tokens` 互斥分桶 + `prompt_tokens` 属性）
   - `openai_compat.py`：OpenAI 兼容流式适配，统一归一化 `prompt_tokens_details.cached_tokens` 与 `prompt_cache_hit_tokens`（`cache_write_tokens` 当前固定为 `0`），支持全轮 `reasoning_content` 完整回放（Preserved Thinking）以保持跨轮前缀字节稳定
-  - `embeddings.py`：OpenAI 兼容 `/v1/embeddings` 与 `/v1/rerank`（兼容显式 `/reranks` 后缀）客户端，以及基于 `math.sumprod` 的本地余弦相似度计算
+  - `embedding.py`：OpenAI 兼容 `/v1/embeddings` 客户端，以及基于 `math.sumprod` 的本地余弦相似度计算
+  - `rerank.py`：主流 `/v1/rerank`（兼容显式 `/reranks` 后缀）精排客户端
 - **L1 `src/oimate/tools/`**：无状态工具层（不感知会话，不依赖 L0/L2/L3）
   - `base.py`：`Tool` 协议、`ToolContext`、`ToolResult`、按名称字典序输出的 `ToolRegistry`
   - `filesystem/`（`safety.py`, `read.py`, `write.py`, `edit.py`）：`read_file`（行号分页）、`write_file`、`edit_file`（精确唯一替换），内置基础路径安全防护（凭证文件/家目录凭证路径读写拦截、软链穿透防护与内部状态目录防直接覆写）

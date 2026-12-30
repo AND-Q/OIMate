@@ -20,14 +20,16 @@ from pathlib import Path
 from typing import Any, Literal
 
 from oimate.config import Config
-from oimate.providers.embeddings import (
+from oimate.providers.embedding import (
     EmbeddingAdapter,
     OpenAICompatEmbeddingAdapter,
-    OpenAICompatRerankAdapter,
-    RerankAdapter,
     decode_vector,
     dot_product,
     encode_vector,
+)
+from oimate.providers.rerank import (
+    OpenAICompatRerankAdapter,
+    RerankAdapter,
 )
 from oimate.session.lock import (
     FileLock,

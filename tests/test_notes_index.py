@@ -23,14 +23,16 @@ from oimate.core.notes_index import (
     load_eval_cases,
 )
 from oimate.core.subagent import SUBAGENT_ALLOWED_TOOLS
-from oimate.providers.embeddings import (
+from oimate.providers.embedding import (
     OpenAICompatEmbeddingAdapter,
-    OpenAICompatRerankAdapter,
-    RerankItem,
     decode_vector,
     dot_product,
     encode_vector,
     normalize_vector,
+)
+from oimate.providers.rerank import (
+    OpenAICompatRerankAdapter,
+    RerankItem,
 )
 from oimate.tools.base import ToolContext
 

@@ -423,7 +423,7 @@ src/oimate/
 ├── session/                          # L2: events, store (WAL), lock (多进程锁), search (FTS5)
 ├── policy/                           # L2: gatekeeper, reviewer, read_tracking, doom_loop
 ├── tools/                            # L1: filesystem/, search/, web/, skills/, shell, memory, todo, mcp
-└── providers/                        # L0: base, openai_compat, embeddings (/v1/embeddings & /v1/rerank|/reranks)
+└── providers/                        # L0: base, openai_compat, embedding (/v1/embeddings), rerank (/v1/rerank|/reranks)
 ```
 
 </details>

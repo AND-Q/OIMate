@@ -12,17 +12,19 @@ from oimate.providers.base import (
     ToolCall,
     ToolSpec,
 )
-from oimate.providers.embeddings import (
+from oimate.providers.embedding import (
     EmbeddingAdapter,
     OpenAICompatEmbeddingAdapter,
-    OpenAICompatRerankAdapter,
-    RerankAdapter,
-    RerankItem,
 )
 from oimate.providers.openai_compat import (
     OpenAICompatAdapter,
     normalize_openai_usage,
     serialize_messages,
+)
+from oimate.providers.rerank import (
+    OpenAICompatRerankAdapter,
+    RerankAdapter,
+    RerankItem,
 )
 
 __all__ = [
