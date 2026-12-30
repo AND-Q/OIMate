@@ -1,13 +1,9 @@
-"""L2 纯文本笔记混合检索引擎：Markdown 结构分块、SQLite FTS5 + 向量 RRF + 可选 API 精排"""
+"""纯文本笔记派生索引与三阶段混合检索引擎（SQLite FTS5 + 向量余弦 RRF + 可选 API 精排）"""
 
 from __future__ import annotations
 
 import asyncio
-import hashlib
-import os
-import re
 import sqlite3
-import stat
 import time
 from array import array
 from collections.abc import Sequence
@@ -18,21 +14,24 @@ from pathlib import Path
 from typing import Any, Literal
 
 from oimate.config import Config
+from oimate.core.notes_index.chunking import (
+    NoteChunkDraft,
+    build_chunk_context_text,
+    chunk_note_text,
+    discover_note_files,
+    read_utf8_note,
+    sha256_text,
+)
 from oimate.providers.embedding import (
     EmbeddingAdapter,
-    OpenAICompatEmbeddingAdapter,
     decode_vector,
     dot_product,
     encode_vector,
 )
-from oimate.providers.rerank import (
-    OpenAICompatRerankAdapter,
-    RerankAdapter,
-)
+from oimate.providers.rerank import RerankAdapter
 from oimate.session.lock import (
     FileLock,
     SessionStorageBusyError,
-    SessionStorageError,
     lock_path_for_internal,
 )
 from oimate.session.search import (
@@ -49,7 +48,6 @@ from oimate.session.store import (
     _run_with_busy_retry,
     _run_write_tx,
 )
-from oimate.tools.base import RiskLevel, ToolContext, ToolResult
 
 # 派生索引文件名，置于 <oimate_home>/index 下，随时可删除或从原笔记重建
 NOTES_INDEX_FILENAME = "notes_index.db"
@@ -59,24 +57,12 @@ _INDEX_APPLICATION_ID = 0x4F494D4E
 _INDEX_SCHEMA_VERSION = 1
 _INDEX_LOCK_TIMEOUT_S = 10.0
 
-# 扫描过滤与分块常量
-NOTE_EXTENSIONS: frozenset[str] = frozenset({".md", ".markdown", ".txt"})
-SKIP_DIR_NAMES: frozenset[str] = frozenset(
-    {"node_modules", "__pycache__", ".venv", "venv", "dist", "build"}
-)
-MAX_NOTE_FILE_BYTES = 1 * 1024 * 1024
-DEFAULT_CHUNK_MAX_CHARS = 900
-DEFAULT_CHUNK_OVERLAP_CHARS = 150
-
 # 检索与展示常量
 DEFAULT_SEARCH_LIMIT = 5
 MAX_SEARCH_LIMIT = 10
 MAX_SNIPPETS_PER_FILE = 2
 MAX_SNIPPET_CHARS = 280
 _CHANNEL_CANDIDATE_LIMIT = 50
-
-_HEADING_LINE_RE = re.compile(r"^(#{1,6})\s+(.+?)\s*#*\s*$")
-_FENCE_LINE_RE = re.compile(r"^\s*(`{3,}|~{3,})")
 
 RetrievalMode = Literal["auto", "fts", "vector", "hybrid", "hybrid+rerank"]
 MatchKind = Literal["keyword", "semantic", "hybrid"]
@@ -122,16 +108,6 @@ CREATE TABLE note_chunk_vectors (
     vector BLOB NOT NULL
 );
 """
-
-
-@dataclass(frozen=True)
-class NoteChunkDraft:
-    """单篇笔记切分出的待入库分块，保留精确 1-based 起止行号与标题路径"""
-
-    heading: str
-    start_line: int
-    end_line: int
-    content: str
 
 
 @dataclass(frozen=True)
@@ -201,278 +177,10 @@ class NotesSearchResponse:
     pending_embed: int = 0
 
 
-def build_chunk_context_text(file_path: str, heading: str, content: str) -> str:
-    """将文件名与标题路径拼在分块正文前，提升 FTS5、向量与精排的上下文理解准确度"""
-    filename = Path(file_path).name
-    header = f"Title: {filename} | Section: {heading}" if heading else f"Title: {filename}"
-    return f"{header}\n{content}"
-
-
-def _sha256_text(text: str) -> str:
-    """计算文本 UTF-8 内容摘要，用于文件变更与分块校验"""
-    return hashlib.sha256(text.encode("utf-8")).hexdigest()
-
-
-def _split_long_lines(
-    lines: list[tuple[int, str]],
-    *,
-    max_chars: int,
-    overlap_chars: int,
-) -> list[tuple[int, int, str]]:
-    """将一个段落内的多行按字符上限与重叠窗口切分为 (start_line, end_line, text) 列表"""
-    if not lines:
-        return []
-    result: list[tuple[int, int, str]] = []
-    idx = 0
-    total = len(lines)
-    while idx < total:
-        # 处理单个超长无换行长行：按字符滑窗切分并保留同一行号
-        line_no, first_text = lines[idx]
-        if len(first_text) > max_chars:
-            step = max(1, max_chars - min(overlap_chars, max_chars // 2))
-            pos = 0
-            while pos < len(first_text):
-                piece = first_text[pos : pos + max_chars].strip()
-                if piece:
-                    result.append((line_no, line_no, piece))
-                if pos + max_chars >= len(first_text):
-                    break
-                pos += step
-            idx += 1
-            continue
-
-        cur: list[tuple[int, str]] = []
-        cur_chars = 0
-        while idx < total:
-            ln, txt = lines[idx]
-            added = len(txt) + (1 if cur else 0)
-            if cur and cur_chars + added > max_chars:
-                break
-            cur.append((ln, txt))
-            cur_chars += added
-            idx += 1
-
-        chunk_text = "\n".join(txt for _, txt in cur).strip()
-        if chunk_text:
-            result.append((cur[0][0], cur[-1][0], chunk_text))
-
-        if idx >= total:
-            break
-
-        # 仅在后面仍有未切完内容时，从本块末尾回退若干行作为重叠上下文
-        if overlap_chars > 0 and len(cur) > 1:
-            back_chars = 0
-            back_lines = 0
-            for _, prev_txt in reversed(cur[1:]):
-                back_chars += len(prev_txt) + 1
-                back_lines += 1
-                if back_chars >= overlap_chars:
-                    break
-            idx -= back_lines
-    return result
-
-
-def chunk_note_text(
-    text: str,
-    *,
-    max_chars: int = DEFAULT_CHUNK_MAX_CHARS,
-    overlap_chars: int = DEFAULT_CHUNK_OVERLAP_CHARS,
-) -> list[NoteChunkDraft]:
-    """按 Markdown 标题层级与段落边界切分纯文本笔记，精确记录 1-based 行号并避开代码块内假标题"""
-    normalized = text.replace("\r\n", "\n").replace("\r", "\n")
-    raw_lines = normalized.split("\n")
-
-    sections: list[tuple[str, list[tuple[int, str]]]] = []
-    heading_stack: list[tuple[int, str]] = []
-    current_heading = ""
-    current_lines: list[tuple[int, str]] = []
-    in_fence = False
-    fence_char = ""
-    fence_len = 0
-
-    def _flush_section(*, skip_heading_only: bool = False) -> None:
-        nonlocal current_lines
-        trimmed = list(current_lines)
-        while trimmed and not trimmed[0][1].strip():
-            trimmed.pop(0)
-        while trimmed and not trimmed[-1][1].strip():
-            trimmed.pop()
-        # 紧接子标题的孤立空标题行不单独成块（其标题已沉淀进子节的 heading 路径）
-        is_orphan_heading = (
-            skip_heading_only
-            and len(trimmed) == 1
-            and _HEADING_LINE_RE.match(trimmed[0][1]) is not None
-        )
-        if trimmed and not is_orphan_heading:
-            sections.append((current_heading, trimmed))
-        current_lines = []
-
-    for line_no, line in enumerate(raw_lines, start=1):
-        fence_match = _FENCE_LINE_RE.match(line)
-        if fence_match:
-            marker = fence_match.group(1)
-            if not in_fence:
-                in_fence = True
-                fence_char = marker[0]
-                fence_len = len(marker)
-            elif marker[0] == fence_char and len(marker) >= fence_len:
-                in_fence = False
-                fence_char = ""
-                fence_len = 0
-            current_lines.append((line_no, line))
-            continue
-
-        if not in_fence:
-            heading_match = _HEADING_LINE_RE.match(line)
-            if heading_match:
-                _flush_section(skip_heading_only=True)
-                level = len(heading_match.group(1))
-                title = heading_match.group(2).strip()
-                while heading_stack and heading_stack[-1][0] >= level:
-                    heading_stack.pop()
-                heading_stack.append((level, title))
-                current_heading = " > ".join(item[1] for item in heading_stack)
-                current_lines.append((line_no, line))
-                continue
-
-        current_lines.append((line_no, line))
-
-    _flush_section()
-
-    chunks: list[NoteChunkDraft] = []
-    for heading, sec_lines in sections:
-        # 先按空行分段落，再尽量贪心合并相邻段落；超长段落交由行滑窗切分
-        paragraphs: list[list[tuple[int, str]]] = []
-        buf: list[tuple[int, str]] = []
-        for item in sec_lines:
-            if not item[1].strip():
-                if buf:
-                    paragraphs.append(buf)
-                    buf = []
-            else:
-                buf.append(item)
-        if buf:
-            paragraphs.append(buf)
-
-        packed: list[tuple[int, str]] = []
-        packed_chars = 0
-
-        def _emit_packed(target_heading: str) -> None:
-            nonlocal packed, packed_chars
-            if not packed:
-                return
-            joined = "\n".join(txt for _, txt in packed).strip()
-            if joined:
-                chunks.append(
-                    NoteChunkDraft(
-                        heading=target_heading,
-                        start_line=packed[0][0],
-                        end_line=packed[-1][0],
-                        content=joined,
-                    )
-                )
-            packed = []
-            packed_chars = 0
-
-        for para in paragraphs:
-            para_text = "\n".join(txt for _, txt in para)
-            if len(para_text) > max_chars:
-                _emit_packed(heading)
-                for s_line, e_line, piece in _split_long_lines(
-                    para,
-                    max_chars=max_chars,
-                    overlap_chars=overlap_chars,
-                ):
-                    chunks.append(
-                        NoteChunkDraft(
-                            heading=heading,
-                            start_line=s_line,
-                            end_line=e_line,
-                            content=piece,
-                        )
-                    )
-                continue
-
-            sep_cost = 2 if packed else 0
-            if packed and packed_chars + sep_cost + len(para_text) > max_chars:
-                _emit_packed(heading)
-            if packed:
-                # 用虚拟空行保持段间可读性，行号沿用前一段尾行
-                packed.append((packed[-1][0], ""))
-                packed_chars += 1
-            packed.extend(para)
-            packed_chars += len(para_text) + (1 if packed else 0)
-
-        _emit_packed(heading)
-
-    return chunks
-
-
-def _discover_note_files(note_dirs: Sequence[Path]) -> list[tuple[Path, Path, int, int]]:
-    """安全扫描笔记目录，返回排序后的 (resolved_file, root_dir, mtime_ns, size) 列表"""
-    discovered: dict[Path, tuple[Path, int, int]] = {}
-    for root in note_dirs:
-        resolved_root = root.expanduser().resolve()
-        if not resolved_root.is_dir():
-            continue
-        for dirpath, dirnames, filenames in os.walk(resolved_root, followlinks=False):
-            # 原地过滤隐藏目录与依赖/缓存目录，避免深入无关路径
-            dirnames[:] = sorted(
-                d for d in dirnames if not d.startswith(".") and d not in SKIP_DIR_NAMES
-            )
-            cur_dir = Path(dirpath)
-            for fname in sorted(filenames):
-                if fname.startswith("."):
-                    continue
-                if Path(fname).suffix.lower() not in NOTE_EXTENSIONS:
-                    continue
-                candidate = cur_dir / fname
-                try:
-                    resolved_file = candidate.resolve(strict=True)
-                    if not resolved_file.is_relative_to(resolved_root):
-                        continue
-                    st = resolved_file.stat()
-                except OSError:
-                    continue
-                if not stat.S_ISREG(st.st_mode):
-                    continue
-                if st.st_size == 0 or st.st_size > MAX_NOTE_FILE_BYTES:
-                    continue
-                if resolved_file not in discovered:
-                    discovered[resolved_file] = (resolved_root, st.st_mtime_ns, st.st_size)
-
-    return [
-        (fpath, meta[0], meta[1], meta[2])
-        for fpath, meta in sorted(discovered.items(), key=lambda pair: str(pair[0]))
-    ]
-
-
-def _read_utf8_note(path: Path) -> str | None:
-    """安全读取 UTF-8 纯文本笔记，遇到二进制文件或非 UTF-8 内容时返回 None 跳过"""
-    try:
-        raw = path.read_bytes()
-    except OSError:
-        return None
-    if not raw or len(raw) > MAX_NOTE_FILE_BYTES or b"\x00" in raw:
-        return None
-    try:
-        text = raw.decode("utf-8-sig")
-    except UnicodeDecodeError:
-        return None
-    return text if text.strip() else None
-
-
 def _iso_from_mtime_ns(mtime_ns: int) -> str:
     """将纳秒时间戳格式化为紧凑 UTC ISO 字符串"""
     dt = datetime.fromtimestamp(mtime_ns / 1_000_000_000, tz=UTC)
     return dt.strftime("%Y-%m-%dT%H:%M:%SZ")
-
-
-def _format_short_time(iso_ts: str) -> str:
-    """将 ISO UTC 时间格式化为 YYYY-MM-DD HH:MMZ"""
-    if not iso_ts:
-        return "unknown"
-    return iso_ts[:16].replace("T", " ") + "Z"
 
 
 def _build_path_filter_sql(path_prefix: str | None) -> tuple[str, list[str]]:
@@ -490,7 +198,7 @@ def _build_path_filter_sql(path_prefix: str | None) -> tuple[str, list[str]]:
 
 
 class NotesHybridIndex:
-    """管理纯文本笔记派生索引库（notes_index.db），支持增量同步、三阶段混合检索与离线评测"""
+    """管理纯文本笔记派生索引库（notes_index.db），支持增量同步与三阶段混合检索"""
 
     def __init__(self, config: Config) -> None:
         self.config = config
@@ -638,7 +346,7 @@ class NotesHybridIndex:
         )
         for chunk in chunks:
             context_text = build_chunk_context_text(file_path, chunk.heading, chunk.content)
-            content_hash = _sha256_text(context_text)
+            content_hash = sha256_text(context_text)
             cur = conn.execute(
                 """
                 INSERT INTO note_chunks (
@@ -667,7 +375,7 @@ class NotesHybridIndex:
     def _sync_fts_locked(self, *, clear_existing: bool) -> tuple[int, int, int, int, int]:
         """持锁执行 FTS5 增量同步或重建，返回扫描、更新、删除及总文件与分块计数"""
         dirs = self.note_dirs()
-        discovered = _discover_note_files(dirs)
+        discovered = discover_note_files(dirs)
 
         conn = self._open_existing_index()
         created_fresh = False
@@ -703,11 +411,11 @@ class NotesHybridIndex:
                     and prev[2] == size
                 ):
                     continue
-                text = _read_utf8_note(fpath)
+                text = read_utf8_note(fpath)
                 if text is None:
                     current_paths.discard(fp_str)
                     continue
-                digest = _sha256_text(text)
+                digest = sha256_text(text)
                 updated_at = _iso_from_mtime_ns(mtime_ns)
                 if prev is not None and prev[3] == digest:
                     to_touch.append((fp_str, rd_str, mtime_ns, size, updated_at))
@@ -1449,175 +1157,3 @@ def _fuse_candidates(
 
     fused.sort(key=lambda item: (-item[1], item[0]))
     return fused[:top_n]
-
-
-def build_embedding_adapter(config: Config) -> OpenAICompatEmbeddingAdapter | None:
-    """按配置构造 L0 向量适配器；未启用时返回 None，启用但缺配置/密钥直接抛错"""
-    emb = config.retrieval.embedding
-    if not emb.enabled:
-        return None
-    base_url, model, api_key = config.resolve_embedding_endpoint()
-    return OpenAICompatEmbeddingAdapter(
-        base_url=base_url,
-        model=model,
-        api_key=api_key,
-        dimensions=emb.dimensions,
-        timeout_s=emb.timeout_s,
-    )
-
-
-def build_rerank_adapter(config: Config) -> OpenAICompatRerankAdapter | None:
-    """按配置构造 L0 精排适配器；未启用时返回 None，启用但缺配置/密钥直接抛错"""
-    rr = config.retrieval.rerank
-    if not rr.enabled:
-        return None
-    base_url, model, api_key = config.resolve_rerank_endpoint()
-    return OpenAICompatRerankAdapter(
-        base_url=base_url,
-        model=model,
-        api_key=api_key,
-        timeout_s=rr.timeout_s,
-    )
-
-
-def format_notes_search_response(response: NotesSearchResponse, query: str) -> str:
-    """将笔记混合检索结果格式化为紧凑纯文本，引导模型按需用 read_file 精读"""
-    if not response.hits:
-        return (
-            f"No matching notes found for query: {query!r} "
-            f"(mode={response.mode_used})."
-        )
-
-    lines: list[str] = []
-    if response.relaxed_or:
-        lines.append("Note: No exact match for all terms; showing partial (OR) keyword matches.")
-    lines.append(
-        f"Found {len(response.hits)} matching note(s) for {query!r} "
-        f"(mode={response.mode_used}):"
-    )
-    for idx, hit in enumerate(response.hits, start=1):
-        badge = f"{hit.match_kind}+rerank" if hit.reranked else hit.match_kind
-        lines.append(
-            f"\n{idx}. Note {hit.file_path} ({badge}) "
-            f"| updated {_format_short_time(hit.updated_at)}"
-        )
-        for snip in hit.snippets:
-            heading_part = f" | {snip.heading}" if snip.heading else ""
-            lines.append(
-                f"   - [lines {snip.start_line}-{snip.end_line}{heading_part}] {snip.snippet}"
-            )
-    lines.append(
-        "\nTip: Use read_file(path='...', offset=<start_line>, limit=80) to read the full section."
-    )
-    if response.pending_embed > 0:
-        lines.append(
-            f"Note: {response.pending_embed} note chunk(s) still awaiting vectors; "
-            "run `oimate index rebuild` to finish full embedding."
-        )
-    return "\n".join(lines)
-
-
-class NotesSearchTool:
-    """纯文本笔记混合检索工具（L2 实现 L1 Tool 协议，纯只读自动放行，不污染系统前缀）"""
-
-    name: str = "notes_search"
-    risk_level: RiskLevel = "read"
-    description: str = (
-        "Search local plain-text/Markdown notes in ~/.oimate/notes/ and configured note_dirs "
-        "using SQLite FTS5 full-text search plus optional vector embeddings (RRF fusion) and "
-        "optional API reranking. Returns matching file paths, exact line ranges, headings, and "
-        "concise snippets; use read_file for full sections. "
-        "For past conversation history, use session_search instead."
-    )
-    parameters: dict[str, Any] = {
-        "type": "object",
-        "properties": {
-            "query": {
-                "type": "string",
-                "description": (
-                    "Search query or keywords to look up in local Markdown/text notes "
-                    "(e.g. 'prefix cache 策略' or '登录刷新')."
-                ),
-            },
-            "limit": {
-                "type": "integer",
-                "minimum": 1,
-                "maximum": MAX_SEARCH_LIMIT,
-                "description": (
-                    f"Maximum number of matching note files to return "
-                    f"(default {DEFAULT_SEARCH_LIMIT}, max {MAX_SEARCH_LIMIT})."
-                ),
-            },
-            "path_prefix": {
-                "type": "string",
-                "description": (
-                    "Optional directory prefix or filename substring to narrow note search scope."
-                ),
-            },
-        },
-        "required": ["query"],
-    }
-
-    def __init__(
-        self,
-        config: Config | None = None,
-        *,
-        embedder: EmbeddingAdapter | None = None,
-        reranker: RerankAdapter | None = None,
-    ) -> None:
-        self._config = config or Config()
-        self._index = NotesHybridIndex(self._config)
-        self._embedder_override = embedder
-        self._reranker_override = reranker
-
-    async def execute(self, arguments: dict[str, Any], ctx: ToolContext) -> ToolResult:
-        del ctx
-        query = arguments.get("query")
-        if not isinstance(query, str) or not query.strip():
-            return ToolResult(
-                content="Error: 'query' must be a non-empty string.",
-                is_error=True,
-                status="error",
-            )
-        raw_limit = arguments.get("limit")
-        if raw_limit is not None and (
-            isinstance(raw_limit, bool) or not isinstance(raw_limit, int) or raw_limit < 1
-        ):
-            return ToolResult(
-                content="Error: 'limit' must be a positive integer.",
-                is_error=True,
-                status="error",
-            )
-        raw_prefix = arguments.get("path_prefix")
-        if raw_prefix is not None and not isinstance(raw_prefix, str):
-            return ToolResult(
-                content="Error: 'path_prefix' must be a string.",
-                is_error=True,
-                status="error",
-            )
-        path_prefix = (
-            raw_prefix.strip() if isinstance(raw_prefix, str) and raw_prefix.strip() else None
-        )
-
-        try:
-            embedder = (
-                self._embedder_override
-                if self._embedder_override is not None
-                else build_embedding_adapter(self._config)
-            )
-            reranker = (
-                self._reranker_override
-                if self._reranker_override is not None
-                else build_rerank_adapter(self._config)
-            )
-            response = await self._index.search(
-                query.strip(),
-                limit=raw_limit if raw_limit is not None else DEFAULT_SEARCH_LIMIT,
-                path_prefix=path_prefix,
-                embedder=embedder,
-                reranker=reranker,
-            )
-        except (ValueError, RuntimeError, SessionStorageError, sqlite3.DatabaseError) as exc:
-            return ToolResult(content=f"Error: {exc}", is_error=True, status="error")
-
-        return ToolResult(content=format_notes_search_response(response, query.strip()))

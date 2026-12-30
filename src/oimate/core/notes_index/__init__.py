@@ -1,0 +1,61 @@
+"""L2 纯文本笔记混合检索包：Markdown 分块、SQLite FTS5 + 向量 RRF + 精排索引与 notes_search 工具"""
+
+from oimate.core.notes_index.chunking import (
+    DEFAULT_CHUNK_MAX_CHARS,
+    DEFAULT_CHUNK_OVERLAP_CHARS,
+    MAX_NOTE_FILE_BYTES,
+    NOTE_EXTENSIONS,
+    SKIP_DIR_NAMES,
+    NoteChunkDraft,
+    build_chunk_context_text,
+    chunk_note_text,
+)
+from oimate.core.notes_index.index import (
+    DEFAULT_SEARCH_LIMIT,
+    MAX_SEARCH_LIMIT,
+    MAX_SNIPPET_CHARS,
+    MAX_SNIPPETS_PER_FILE,
+    NOTES_INDEX_FILENAME,
+    MatchKind,
+    NoteSearchHit,
+    NotesHybridIndex,
+    NotesIndexStatus,
+    NoteSnippet,
+    NotesSearchResponse,
+    NoteSyncStats,
+    RetrievalMode,
+)
+from oimate.core.notes_index.tool import (
+    NotesSearchTool,
+    build_embedding_adapter,
+    build_rerank_adapter,
+    format_notes_search_response,
+)
+
+__all__ = [
+    "DEFAULT_CHUNK_MAX_CHARS",
+    "DEFAULT_CHUNK_OVERLAP_CHARS",
+    "DEFAULT_SEARCH_LIMIT",
+    "MAX_NOTE_FILE_BYTES",
+    "MAX_SEARCH_LIMIT",
+    "MAX_SNIPPETS_PER_FILE",
+    "MAX_SNIPPET_CHARS",
+    "NOTE_EXTENSIONS",
+    "NOTES_INDEX_FILENAME",
+    "SKIP_DIR_NAMES",
+    "MatchKind",
+    "NoteChunkDraft",
+    "NoteSearchHit",
+    "NoteSnippet",
+    "NoteSyncStats",
+    "NotesHybridIndex",
+    "NotesIndexStatus",
+    "NotesSearchResponse",
+    "NotesSearchTool",
+    "RetrievalMode",
+    "build_chunk_context_text",
+    "build_embedding_adapter",
+    "build_rerank_adapter",
+    "chunk_note_text",
+    "format_notes_search_response",
+]
