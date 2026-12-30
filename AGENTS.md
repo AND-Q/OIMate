@@ -116,9 +116,9 @@ This file provides guidance to coding agents when working with code in this repo
   - `core/context.py`, `compaction.py`, `rules.py`, `loop.py`, `subagent.py`：不读磁盘的纯函数消息投影 `project_messages`、静态前缀快照与 `prefix_hash`、动态 `runtime_context` 固化、非破坏式自动/手动压缩（40%/60% 头尾抄本截断）、`AGENTS.md` 加载截断、`AgentLoop` 主循环（`tool_call` 与 `tool_result` 严格成对），以及只读 `subagent` 隔离与 Token 汇总
   - `cron/`（`schedule.py`, `store.py`, `runner.py`, `tool.py`）：声明式 Cron 表达式解析、`jobs.toml` 与 `state.json` 原子存储、`CronRunner` 与 `cron_manage`
   - `notes_index/`（`chunking.py`, `index.py`, `tool.py`）：纯文本笔记三阶段混合检索索引（派生 `notes_index.db` 与 `notes_search`）
-- **L3 `src/oimate/ui/`, `im/`, `api/`, `eval/`, `cli.py`**：交互、网关、评测与入口层
+- **L3 `src/oimate/ui/`, `gateway/`, `api/`, `eval/`, `cli.py`**：交互、网关、评测与入口层
   - `ui/terminal.py`, `markdown_stream.py`：`rich` + `prompt_toolkit` 流式终端、Markdown 流式渲染、Thinking 折叠、HITL 审批（`[y] once / [n] deny`）、`/help` `/usage` `/compact` `/thinking [on|off]` `/mode [auto|manual]` `/exit`
-  - `im/feishu.py`, `gateway.py`, `service.py`：飞书官方 WebSocket 长连接、交互卡片与 `y`/`n` 文字双向审批、统一常驻守护（`oimate serve`，`im/state.json`）、`daemon.env` 加载与 `systemd`/`launchd` 服务托管（`oimate service`）
+  - `gateway/daemon.py`, `feishu.py`, `service.py`：统一常驻守护（`oimate serve`，`~/.oimate/im/state.json`）、飞书官方 WebSocket 长连接、交互卡片与 `y`/`n` 文字双向审批、`daemon.env` 加载与 `systemd`/`launchd` 服务托管（`oimate service`）
   - `api/server.py`：可选 FastAPI HTTP+SSE 远程网关（Bearer Token 鉴权、会话管理、流式对话、异步审批、取消与手动压缩；接口文档见 `docs/api.md` 与 `docs/openapi.json`）
   - `eval/agent.py`, `compaction.py`, `retrieval.py`, `report.py`：12 题端到端 Agent 评测、上下文压缩召回评测、真实会话只读压缩回放、笔记混合检索离线对比评测、JSON 导出与离线 A/B 对比
   - `cli.py`：装配全部 16 个内置工具与 CLI 子命令（`oimate`、`chat`、`resume`、`sessions`、`trace`、`eval`、`cron`、`serve`、`service`、`index`；带子命令时通用参数须写在子命令后）

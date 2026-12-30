@@ -417,7 +417,7 @@ src/oimate/
 ├── eval/                             # L3: 12 题端到端评测、上下文压缩召回评测、检索评测与 A/B 对比
 ├── config.py                         # Pydantic 配置加载与环境变量覆盖
 ├── ui/                               # L3: Rich + prompt_toolkit 终端与流式 Markdown 渲染
-├── im/                               # L3: 飞书长连接通道、双向审批网关、systemd/launchd 托管
+├── gateway/                          # L3: 统一常驻守护（oimate serve）、飞书长连接通道与 systemd/launchd 托管
 ├── api/                              # L3: FastAPI HTTP+SSE 远程网关（鉴权、流式对话、异步审批）
 ├── core/                             # L2: loop, context, compaction, rules, subagent
 ├── cron/                             # L2: schedule, store (jobs.toml/state.json), runner, tool

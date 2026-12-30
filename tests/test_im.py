@@ -18,15 +18,7 @@ from rich.console import Console
 from oimate import cli
 from oimate.config import Config, DaemonConfig, FeishuConfig, ImConfig, PolicyConfig, load_config
 from oimate.cron import CronJobConfig, CronManageTool, create_cron_job
-from oimate.im.feishu import (
-    FeishuChannel,
-    build_approval_card,
-    build_card_action_response_dict,
-    build_markdown_card,
-    parse_feishu_card_action,
-    parse_feishu_message_event,
-)
-from oimate.im.gateway import (
+from oimate.gateway.daemon import (
     EXIT_CONFIG_ERROR,
     CardActionEvent,
     CardActionFeedback,
@@ -38,7 +30,15 @@ from oimate.im.gateway import (
     run_unified_daemon,
     split_markdown_chunks,
 )
-from oimate.im.service import (
+from oimate.gateway.feishu import (
+    FeishuChannel,
+    build_approval_card,
+    build_card_action_response_dict,
+    build_markdown_card,
+    parse_feishu_card_action,
+    parse_feishu_message_event,
+)
+from oimate.gateway.service import (
     LAUNCHD_SUPERVISED_ENV,
     build_service_plan,
     load_env_file,
@@ -701,7 +701,7 @@ async def test_gateway_approval_text_fallback_timeout_and_cancel(tmp_path: Path)
         return await orig_wait_for(aw, timeout=0.05)
 
     monkey_wait = _fast_timeout
-    gw2_mod = __import__("oimate.im.gateway", fromlist=["asyncio"])
+    gw2_mod = __import__("oimate.gateway.daemon", fromlist=["asyncio"])
     old_wf = gw2_mod.asyncio.wait_for
     gw2_mod.asyncio.wait_for = monkey_wait
     try:
@@ -1126,8 +1126,10 @@ def test_resolve_oimate_command_prefers_active_venv_sibling(
     fake_oimate.write_text("#!/bin/sh\n", encoding="utf-8")
     fake_oimate.chmod(0o755)
 
-    monkeypatch.setattr("oimate.im.service.sys.executable", str(fake_py))
-    monkeypatch.setattr("oimate.im.service.shutil.which", lambda _n: "/usr/local/bin/stale-oimate")
+    monkeypatch.setattr("oimate.gateway.service.sys.executable", str(fake_py))
+    monkeypatch.setattr(
+        "oimate.gateway.service.shutil.which", lambda _n: "/usr/local/bin/stale-oimate"
+    )
     assert resolve_oimate_command() == [str(fake_oimate.resolve())]
 
 

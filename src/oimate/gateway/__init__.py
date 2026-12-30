@@ -1,14 +1,6 @@
-"""L3 IM 通道接入、统一常驻后台服务与开机自启管理包"""
+"""L3 常驻网关与通道包：统一后台守护（oimate serve）、飞书长连接通道与系统服务托管"""
 
-from oimate.im.feishu import (
-    FeishuChannel,
-    build_approval_card,
-    build_card_action_response_dict,
-    build_markdown_card,
-    parse_feishu_card_action,
-    parse_feishu_message_event,
-)
-from oimate.im.gateway import (
+from oimate.gateway.daemon import (
     EXIT_CONFIG_ERROR,
     CardActionEvent,
     CardActionFeedback,
@@ -23,7 +15,15 @@ from oimate.im.gateway import (
     run_unified_daemon,
     split_markdown_chunks,
 )
-from oimate.im.service import (
+from oimate.gateway.feishu import (
+    FeishuChannel,
+    build_approval_card,
+    build_card_action_response_dict,
+    build_markdown_card,
+    parse_feishu_card_action,
+    parse_feishu_message_event,
+)
+from oimate.gateway.service import (
     DAEMON_ENV_FILENAME,
     LAUNCHD_LABEL,
     LAUNCHD_SUPERVISED_ENV,

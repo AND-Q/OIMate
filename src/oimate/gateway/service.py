@@ -13,7 +13,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
-from oimate.im.gateway import EXIT_CONFIG_ERROR
+from oimate.gateway.daemon import EXIT_CONFIG_ERROR
 
 LAUNCHD_LABEL = "com.oimate.daemon"
 LAUNCHD_SUPERVISED_ENV = "OIMATE_LAUNCHD_SUPERVISED"

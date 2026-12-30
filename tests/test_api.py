@@ -16,7 +16,7 @@ from fastapi import FastAPI
 from oimate.api import ApiRuntime, create_api_app
 from oimate.cli import build_default_registry, parse_args
 from oimate.config import ApiConfig, Config, PolicyConfig, load_config
-from oimate.im import DaemonConfigError, build_service_plan, run_unified_daemon
+from oimate.gateway import DaemonConfigError, build_service_plan, run_unified_daemon
 from oimate.providers.base import TokenUsage, ToolCall
 from oimate.session.events import AssistantMessageEvent, CompactionEvent, ToolResultEvent
 from oimate.session.store import SessionStore

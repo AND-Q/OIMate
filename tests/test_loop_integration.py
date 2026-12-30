@@ -1540,7 +1540,7 @@ def test_layer_dependency_boundaries() -> None:
             "oimate.providers",
             "oimate.tools",
             "oimate.ui",
-            "oimate.im",
+            "oimate.gateway",
             "oimate.api",
             "oimate.eval",
         ):

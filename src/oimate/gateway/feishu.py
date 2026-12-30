@@ -12,7 +12,7 @@ import time
 from collections.abc import Awaitable, Callable
 from typing import Any, Literal
 
-from oimate.im.gateway import (
+from oimate.gateway.daemon import (
     CardActionEvent,
     CardActionFeedback,
     DaemonConfigError,

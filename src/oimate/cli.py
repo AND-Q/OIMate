@@ -46,7 +46,7 @@ from oimate.eval import (
     select_eval_tasks,
     write_eval_json,
 )
-from oimate.im import (
+from oimate.gateway import (
     EXIT_CONFIG_ERROR,
     LAUNCHD_SUPERVISED_ENV,
     DaemonConfigError,
