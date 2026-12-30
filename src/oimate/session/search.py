@@ -14,18 +14,29 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Literal
 
-from oimate.session.lock import (
+from oimate.session.store import _DB_FILENAME
+from oimate.storage.fts import (
+    DEFAULT_SNIPPET_CHARS,
+    build_fts_query,
+    collapse_whitespace,
+    make_snippet,
+    prepare_fts_text,
+    truncate_text,
+)
+from oimate.storage.lock import (
     FileLock,
     SessionStorageBusyError,
     SessionStorageError,
     lock_path_for_internal,
 )
-from oimate.session.store import (
-    _DB_BUSY_TIMEOUT_MS,
-    _DB_FILENAME,
-    _JOURNAL_SIZE_LIMIT_BYTES,
-    _run_with_busy_retry,
-    _run_write_tx,
+from oimate.storage.sqlite import (
+    DB_BUSY_TIMEOUT_MS,
+    JOURNAL_SIZE_LIMIT_BYTES,
+    connect_readonly,
+    escape_like_prefix,
+    remove_sqlite_files,
+    run_with_busy_retry,
+    run_write_tx,
 )
 from oimate.tools.base import RiskLevel, ToolContext, ToolResult
 
@@ -44,7 +55,7 @@ INTERACTIVE_WEIGHT = 1.0
 SCHEDULED_WEIGHT = 0.3
 
 # 输出长度与分页上限
-MAX_SNIPPET_CHARS = 240
+MAX_SNIPPET_CHARS = DEFAULT_SNIPPET_CHARS
 MAX_PREVIEW_CHARS = 160
 MAX_READ_MESSAGE_CHARS = 1_200
 DEFAULT_SEARCH_LIMIT = 5
@@ -56,10 +67,6 @@ MAX_READ_LIMIT = 20
 MAX_SNIPPETS_PER_SESSION = 2
 _FTS_CANDIDATE_LIMIT = 200
 
-# 匹配单个 CJK 汉字用于分字插空，使 FTS5 unicode61 能精确检索 1~2 字及任意连续中文子串
-_CJK_CHAR_RE = re.compile(r"([\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff])")
-_SEARCHABLE_TOKEN_RE = re.compile(r"[0-9A-Za-z_\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]+")
-_RAW_TERM_RE = re.compile(r"[0-9A-Za-z_.\-\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]+")
 _DATE_ONLY_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 
 _INDEX_SCHEMA_SQL = """
@@ -91,106 +98,6 @@ CREATE VIRTUAL TABLE messages_fts USING fts5(
 """
 
 
-def prepare_fts_text(text: str) -> str:
-    """在每个 CJK 字符两侧补空格并折叠空白，供 FTS5 unicode61 建索引与短语检索"""
-    spaced = _CJK_CHAR_RE.sub(r" \1 ", text)
-    return " ".join(spaced.split())
-
-
-def build_fts_query(
-    query: str,
-    *,
-    mode: Literal["and", "or"] = "and",
-) -> tuple[str, list[str], list[str]]:
-    """将用户关键词转为安全的 FTS5 查询表达式，返回 (fts_expr, phrases, highlight_terms)"""
-    phrases: list[str] = []
-    highlight_terms: list[str] = []
-
-    for raw_part in query.strip().split():
-        sub_tokens = _SEARCHABLE_TOKEN_RE.findall(prepare_fts_text(raw_part))
-        if not sub_tokens:
-            continue
-        escaped = [tok.replace('"', '""') for tok in sub_tokens]
-        phrases.append(f'"{" ".join(escaped)}"')
-
-        cleaned = _RAW_TERM_RE.findall(raw_part)
-        if cleaned:
-            highlight_terms.append(" ".join(cleaned))
-
-    if not phrases:
-        return "", [], []
-
-    joiner = " AND " if mode == "and" else " OR "
-    return joiner.join(phrases), phrases, highlight_terms
-
-
-def _collapse_whitespace(text: str) -> str:
-    """将多行与连续空白压缩为单空格，便于单行摘要和片段展示"""
-    return " ".join(text.split())
-
-
-def _truncate_text(text: str, max_chars: int) -> str:
-    """将单行文本截断至指定字符上限，超出时末尾附加省略号"""
-    if len(text) <= max_chars:
-        return text
-    if max_chars <= 3:
-        return text[:max_chars]
-    return text[: max_chars - 3].rstrip() + "..."
-
-
-def make_snippet(
-    raw_text: str,
-    terms: Sequence[str],
-    *,
-    max_chars: int = MAX_SNIPPET_CHARS,
-) -> str:
-    """在原文中定位首个命中关键词并居中截取片段，标注匹配词且严格不超过上限"""
-    compact = _collapse_whitespace(raw_text)
-    if not compact:
-        return ""
-
-    # 优先匹配更长的完整关键词，避免短词抢占位置
-    ordered_terms = sorted(
-        {term.strip() for term in terms if term.strip()},
-        key=len,
-        reverse=True,
-    )
-    match_span: tuple[int, int] | None = None
-    lower_compact = compact.lower()
-    for term in ordered_terms:
-        idx = lower_compact.find(term.lower())
-        if idx != -1:
-            match_span = (idx, idx + len(term))
-            break
-
-    if match_span is None:
-        return _truncate_text(compact, max_chars)
-
-    start, end = match_span
-    # 为 [...] 标记与前后省略号预留空间，保证最终输出严格不超过 max_chars
-    inner_budget = max(20, max_chars - 8)
-    if len(compact) <= inner_budget:
-        win_start, win_end = 0, len(compact)
-    else:
-        lead = inner_budget // 3
-        win_start = max(0, start - lead)
-        win_end = min(len(compact), win_start + inner_budget)
-        if win_end - win_start < inner_budget:
-            win_start = max(0, win_end - inner_budget)
-
-    segment = compact[win_start:win_end]
-    rel_start = start - win_start
-    rel_end = min(len(segment), end - win_start)
-    if 0 <= rel_start < rel_end <= len(segment):
-        segment = (
-            segment[:rel_start] + "[" + segment[rel_start:rel_end] + "]" + segment[rel_end:]
-        )
-
-    prefix = "..." if win_start > 0 else ""
-    suffix = "..." if win_end < len(compact) else ""
-    return _truncate_text(f"{prefix}{segment}{suffix}", max_chars)
-
-
 def _normalize_time_bound(raw: str, *, is_end: bool) -> str:
     """校验并规范化 ISO 日期或时间戳过滤边界（纯日期自动补齐当天起止时刻）"""
     value = raw.strip()
@@ -209,49 +116,11 @@ def _normalize_time_bound(raw: str, *, is_end: bool) -> str:
     return value
 
 
-def _escape_like_prefix(prefix: str) -> str:
-    """转义 SQL LIKE 通配符，供工作区路径前缀过滤使用"""
-    return prefix.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
-
-
 def _format_short_time(iso_ts: str) -> str:
     """将 ISO UTC 时间戳格式化为紧凑的分钟级展示（YYYY-MM-DD HH:MMZ）"""
     if not iso_ts:
         return "unknown"
     return iso_ts[:16].replace("T", " ") + "Z"
-
-
-def _connect_source_readonly(source_db: Path) -> sqlite3.Connection:
-    """以纯只读模式打开 sessions.db，绝不创建文件也不争抢主库写锁"""
-    uri = f"{source_db.resolve().as_uri()}?mode=ro"
-    conn = sqlite3.connect(
-        uri,
-        uri=True,
-        timeout=_DB_BUSY_TIMEOUT_MS / 1000.0,
-        isolation_level=None,
-    )
-    conn.execute(f"PRAGMA busy_timeout = {_DB_BUSY_TIMEOUT_MS}")
-    return conn
-
-
-def _connect_index_readonly(index_db: Path) -> sqlite3.Connection:
-    """以纯只读模式打开派生索引库，供并发查询无锁读取 WAL 快照"""
-    uri = f"{index_db.resolve().as_uri()}?mode=ro"
-    conn = sqlite3.connect(
-        uri,
-        uri=True,
-        timeout=_DB_BUSY_TIMEOUT_MS / 1000.0,
-        isolation_level=None,
-    )
-    conn.execute(f"PRAGMA busy_timeout = {_DB_BUSY_TIMEOUT_MS}")
-    return conn
-
-
-def _remove_sqlite_files(db_path: Path) -> None:
-    """删除派生 SQLite 数据库文件及其附带的 WAL/SHM 临时文件"""
-    for suffix in ("", "-wal", "-shm"):
-        candidate = Path(f"{db_path}{suffix}")
-        candidate.unlink(missing_ok=True)
 
 
 @dataclass(frozen=True)
@@ -362,17 +231,17 @@ class SessionSearchIndex:
     def _create_fresh_index(self) -> sqlite3.Connection:
         """在持有索引锁的前提下创建全新派生索引库，并写入 application_id 与 schema 版本"""
         self.sessions_dir.mkdir(parents=True, exist_ok=True)
-        _remove_sqlite_files(self.index_db)
+        remove_sqlite_files(self.index_db)
         conn = sqlite3.connect(
             self.index_db,
-            timeout=_DB_BUSY_TIMEOUT_MS / 1000.0,
+            timeout=DB_BUSY_TIMEOUT_MS / 1000.0,
             isolation_level=None,
         )
         try:
-            conn.execute(f"PRAGMA busy_timeout = {_DB_BUSY_TIMEOUT_MS}")
+            conn.execute(f"PRAGMA busy_timeout = {DB_BUSY_TIMEOUT_MS}")
             conn.execute("PRAGMA synchronous = FULL")
-            conn.execute(f"PRAGMA journal_size_limit = {_JOURNAL_SIZE_LIMIT_BYTES}")
-            _run_with_busy_retry(
+            conn.execute(f"PRAGMA journal_size_limit = {JOURNAL_SIZE_LIMIT_BYTES}")
+            run_with_busy_retry(
                 lambda: conn.execute("PRAGMA journal_mode = WAL").fetchone(),
                 db_path=self.index_db,
             )
@@ -390,10 +259,10 @@ class SessionSearchIndex:
                     ],
                 )
 
-            _run_write_tx(conn, self.index_db, _init_meta)
+            run_write_tx(conn, self.index_db, _init_meta)
         except Exception:
             conn.close()
-            _remove_sqlite_files(self.index_db)
+            remove_sqlite_files(self.index_db)
             raise
         return conn
 
@@ -404,17 +273,17 @@ class SessionSearchIndex:
         try:
             conn = sqlite3.connect(
                 self.index_db,
-                timeout=_DB_BUSY_TIMEOUT_MS / 1000.0,
+                timeout=DB_BUSY_TIMEOUT_MS / 1000.0,
                 isolation_level=None,
             )
         except sqlite3.DatabaseError:
             return None
         try:
-            conn.execute(f"PRAGMA busy_timeout = {_DB_BUSY_TIMEOUT_MS}")
+            conn.execute(f"PRAGMA busy_timeout = {DB_BUSY_TIMEOUT_MS}")
             conn.execute("PRAGMA synchronous = FULL")
-            conn.execute(f"PRAGMA journal_size_limit = {_JOURNAL_SIZE_LIMIT_BYTES}")
+            conn.execute(f"PRAGMA journal_size_limit = {JOURNAL_SIZE_LIMIT_BYTES}")
             app_id = int(
-                _run_with_busy_retry(
+                run_with_busy_retry(
                     lambda: conn.execute("PRAGMA application_id").fetchone()[0],
                     db_path=self.index_db,
                 )
@@ -426,7 +295,7 @@ class SessionSearchIndex:
                     f"application_id 0x{app_id:08X}."
                 )
             version = int(
-                _run_with_busy_retry(
+                run_with_busy_retry(
                     lambda: conn.execute("PRAGMA user_version").fetchone()[0],
                     db_path=self.index_db,
                 )
@@ -435,7 +304,7 @@ class SessionSearchIndex:
                 conn.close()
                 return None
             # 校验核心表可正常读取，仅在非锁忙的数据库损坏时走自动重建
-            _run_with_busy_retry(
+            run_with_busy_retry(
                 lambda: (
                     conn.execute("SELECT key, value FROM index_meta LIMIT 1").fetchall(),
                     conn.execute("SELECT session_id FROM session_meta LIMIT 1").fetchall(),
@@ -456,7 +325,7 @@ class SessionSearchIndex:
 
     def _read_meta(self, conn: sqlite3.Connection) -> dict[str, str]:
         return dict(
-            _run_with_busy_retry(
+            run_with_busy_retry(
                 lambda: conn.execute("SELECT key, value FROM index_meta").fetchall(),
                 db_path=self.index_db,
             )
@@ -466,15 +335,15 @@ class SessionSearchIndex:
         """只读获取 sessions.db 的首条事件 (min_id, created_at) 与最大事件 max_id"""
         if not self.source_db.is_file():
             return None
-        with closing(_connect_source_readonly(self.source_db)) as src:
-            row = _run_with_busy_retry(
+        with closing(connect_readonly(self.source_db)) as src:
+            row = run_with_busy_retry(
                 lambda: src.execute("SELECT MIN(id), MAX(id) FROM events").fetchone(),
                 db_path=self.source_db,
             )
             if row is None or row[0] is None or row[1] is None:
                 return None
             min_id, max_id = int(row[0]), int(row[1])
-            first_row = _run_with_busy_retry(
+            first_row = run_with_busy_retry(
                 lambda: src.execute(
                     "SELECT created_at FROM events WHERE id = ?",
                     (min_id,),
@@ -565,7 +434,7 @@ class SessionSearchIndex:
                 )
 
                 preview_candidate = (
-                    _truncate_text(_collapse_whitespace(raw_content), MAX_PREVIEW_CHARS)
+                    truncate_text(collapse_whitespace(raw_content), MAX_PREVIEW_CHARS)
                     if role == "user"
                     else ""
                 )
@@ -617,7 +486,7 @@ class SessionSearchIndex:
                 ],
             )
 
-        _run_write_tx(index_conn, self.index_db, _write)
+        run_write_tx(index_conn, self.index_db, _write)
 
     def _collect_stats(
         self,
@@ -627,13 +496,13 @@ class SessionSearchIndex:
         start_monotonic: float,
     ) -> IndexStats:
         sessions_count = int(
-            _run_with_busy_retry(
+            run_with_busy_retry(
                 lambda: index_conn.execute("SELECT COUNT(*) FROM session_meta").fetchone()[0],
                 db_path=self.index_db,
             )
         )
         messages_count = int(
-            _run_with_busy_retry(
+            run_with_busy_retry(
                 lambda: index_conn.execute("SELECT COUNT(*) FROM messages_fts").fetchone()[0],
                 db_path=self.index_db,
             )
@@ -659,8 +528,8 @@ class SessionSearchIndex:
             source_first_id = str(min_id)
             source_first_created = first_created
             last_event_id = max_id
-            with closing(_connect_source_readonly(self.source_db)) as src:
-                rows = _run_with_busy_retry(
+            with closing(connect_readonly(self.source_db)) as src:
+                rows = run_with_busy_retry(
                     lambda: src.execute(
                         """
                         SELECT id, session_id, sequence, type, created_at, payload
@@ -748,8 +617,8 @@ class SessionSearchIndex:
                                 idx_conn, rebuilt=False, start_monotonic=started
                             )
                         else:
-                            with closing(_connect_source_readonly(self.source_db)) as src:
-                                rows = _run_with_busy_retry(
+                            with closing(connect_readonly(self.source_db)) as src:
+                                rows = run_with_busy_retry(
                                     lambda: src.execute(
                                         """
                                         SELECT id, session_id, sequence, type, created_at, payload
@@ -807,8 +676,8 @@ class SessionSearchIndex:
         if not self.index_db.is_file():
             return SearchResponse(hits=(), relaxed_or=False)
 
-        with closing(_connect_index_readonly(self.index_db)) as idx_conn:
-            hits = _run_with_busy_retry(
+        with closing(connect_readonly(self.index_db)) as idx_conn:
+            hits = run_with_busy_retry(
                 lambda: self._run_fts_search(
                     idx_conn,
                     fts_expr=fts_and,
@@ -826,7 +695,7 @@ class SessionSearchIndex:
                 return SearchResponse(hits=tuple(hits), relaxed_or=False)
 
             fts_or, _, _ = build_fts_query(query, mode="or")
-            relaxed_hits = _run_with_busy_retry(
+            relaxed_hits = run_with_busy_retry(
                 lambda: self._run_fts_search(
                     idx_conn,
                     fts_expr=fts_or,
@@ -867,7 +736,7 @@ class SessionSearchIndex:
             ws = workspace.strip()
             if ws:
                 clauses.append("(s.workspace = ? OR s.workspace LIKE ? ESCAPE '\\')")
-                params.extend([ws, _escape_like_prefix(ws.rstrip("/")) + "/%"])
+                params.extend([ws, escape_like_prefix(ws.rstrip("/")) + "/%"])
         if since_bound:
             clauses.append("f.created_at >= ?")
             params.append(since_bound)
@@ -997,7 +866,7 @@ class SessionSearchIndex:
             ws = workspace.strip()
             if ws:
                 clauses.append("(workspace = ? OR workspace LIKE ? ESCAPE '\\')")
-                params.extend([ws, _escape_like_prefix(ws.rstrip("/")) + "/%"])
+                params.extend([ws, escape_like_prefix(ws.rstrip("/")) + "/%"])
         if since_bound:
             clauses.append("last_at >= ?")
             params.append(since_bound)
@@ -1022,8 +891,8 @@ class SessionSearchIndex:
         """
         params.append(clamped_limit)
 
-        with closing(_connect_index_readonly(self.index_db)) as idx_conn:
-            rows = _run_with_busy_retry(
+        with closing(connect_readonly(self.index_db)) as idx_conn:
+            rows = run_with_busy_retry(
                 lambda: idx_conn.execute(sql, params).fetchall(),
                 db_path=self.index_db,
             )
@@ -1059,8 +928,8 @@ class SessionSearchIndex:
 
         clamped_limit = max(1, min(limit, MAX_READ_LIMIT))
 
-        with closing(_connect_source_readonly(self.source_db)) as src:
-            rows = _run_with_busy_retry(
+        with closing(connect_readonly(self.source_db)) as src:
+            rows = run_with_busy_retry(
                 lambda: src.execute(
                     """
                     SELECT sequence, type, created_at, payload

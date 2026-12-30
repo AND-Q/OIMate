@@ -30,8 +30,8 @@ from oimate.session.events import (
     ToolResultEvent,
     UserMessageEvent,
 )
-from oimate.session.lock import SessionConflictError
 from oimate.session.store import SPILL_WRAP_WIDTH, SessionStore, list_sessions
+from oimate.storage.lock import SessionConflictError
 from oimate.tools.base import ToolRegistry
 from oimate.tools.filesystem import ReadFileTool
 from oimate.tools.shell import ShellTool

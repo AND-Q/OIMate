@@ -48,8 +48,8 @@ from oimate.im.service import (
 )
 from oimate.providers.base import TokenUsage, ToolCall
 from oimate.session.events import SessionStartEvent, ToolResultEvent
-from oimate.session.lock import FileLock
 from oimate.session.store import SessionStore, list_sessions
+from oimate.storage.lock import FileLock
 from oimate.tools.base import ToolContext, ToolRegistry
 from oimate.tools.filesystem import ReadFileTool, WriteFileTool
 from oimate.tools.shell import ShellTool

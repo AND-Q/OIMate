@@ -55,8 +55,8 @@ from oimate.session.events import (
     ToolResultEvent,
     UserMessageEvent,
 )
-from oimate.session.lock import SessionLockError
 from oimate.session.store import SessionStore, list_sessions
+from oimate.storage.lock import SessionLockError
 from oimate.tools.base import Tool, ToolRegistry
 
 SessionMode = Literal["agent", "chat"]

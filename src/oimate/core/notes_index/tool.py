@@ -14,7 +14,7 @@ from oimate.core.notes_index.index import (
 )
 from oimate.providers.embedding import EmbeddingAdapter, OpenAICompatEmbeddingAdapter
 from oimate.providers.rerank import OpenAICompatRerankAdapter, RerankAdapter
-from oimate.session.lock import SessionStorageError
+from oimate.storage.lock import SessionStorageError
 from oimate.tools.base import RiskLevel, ToolContext, ToolResult
 
 

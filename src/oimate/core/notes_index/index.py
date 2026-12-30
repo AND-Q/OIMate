@@ -29,24 +29,20 @@ from oimate.providers.embedding import (
     encode_vector,
 )
 from oimate.providers.rerank import RerankAdapter
-from oimate.session.lock import (
+from oimate.storage.fts import build_fts_query, make_snippet, prepare_fts_text
+from oimate.storage.lock import (
     FileLock,
     SessionStorageBusyError,
     lock_path_for_internal,
 )
-from oimate.session.search import (
-    _connect_index_readonly,
-    _escape_like_prefix,
-    _remove_sqlite_files,
-    build_fts_query,
-    make_snippet,
-    prepare_fts_text,
-)
-from oimate.session.store import (
-    _DB_BUSY_TIMEOUT_MS,
-    _JOURNAL_SIZE_LIMIT_BYTES,
-    _run_with_busy_retry,
-    _run_write_tx,
+from oimate.storage.sqlite import (
+    DB_BUSY_TIMEOUT_MS,
+    JOURNAL_SIZE_LIMIT_BYTES,
+    connect_readonly,
+    escape_like_prefix,
+    remove_sqlite_files,
+    run_with_busy_retry,
+    run_write_tx,
 )
 
 # 派生索引文件名，置于 <oimate_home>/index 下，随时可删除或从原笔记重建
@@ -189,8 +185,8 @@ def _build_path_filter_sql(path_prefix: str | None) -> tuple[str, list[str]]:
         return "", []
     cleaned = path_prefix.strip()
     expanded = str(Path(cleaned).expanduser())
-    raw_pat = f"%{_escape_like_prefix(cleaned.lower())}%"
-    exp_pat = f"{_escape_like_prefix(expanded.lower())}%"
+    raw_pat = f"%{escape_like_prefix(cleaned.lower())}%"
+    exp_pat = f"{escape_like_prefix(expanded.lower())}%"
     return (
         "(LOWER(c.file_path) LIKE ? ESCAPE '\\' OR LOWER(c.file_path) LIKE ? ESCAPE '\\')",
         [exp_pat, raw_pat],
@@ -219,17 +215,17 @@ class NotesHybridIndex:
     def _create_fresh_index(self) -> sqlite3.Connection:
         """在持锁状态下创建全新的 notes_index.db 并写入应用标识与 schema 版本"""
         self.index_dir.mkdir(parents=True, exist_ok=True)
-        _remove_sqlite_files(self.index_db)
+        remove_sqlite_files(self.index_db)
         conn = sqlite3.connect(
             self.index_db,
-            timeout=_DB_BUSY_TIMEOUT_MS / 1000.0,
+            timeout=DB_BUSY_TIMEOUT_MS / 1000.0,
             isolation_level=None,
         )
         try:
-            conn.execute(f"PRAGMA busy_timeout = {_DB_BUSY_TIMEOUT_MS}")
+            conn.execute(f"PRAGMA busy_timeout = {DB_BUSY_TIMEOUT_MS}")
             conn.execute("PRAGMA synchronous = FULL")
-            conn.execute(f"PRAGMA journal_size_limit = {_JOURNAL_SIZE_LIMIT_BYTES}")
-            _run_with_busy_retry(
+            conn.execute(f"PRAGMA journal_size_limit = {JOURNAL_SIZE_LIMIT_BYTES}")
+            run_with_busy_retry(
                 lambda: conn.execute("PRAGMA journal_mode = WAL").fetchone(),
                 db_path=self.index_db,
             )
@@ -242,10 +238,10 @@ class NotesHybridIndex:
                     "INSERT INTO index_meta (key, value) VALUES ('embedding_model_key', '')"
                 )
 
-            _run_write_tx(conn, self.index_db, _init_meta)
+            run_write_tx(conn, self.index_db, _init_meta)
         except Exception:
             conn.close()
-            _remove_sqlite_files(self.index_db)
+            remove_sqlite_files(self.index_db)
             raise
         return conn
 
@@ -256,17 +252,17 @@ class NotesHybridIndex:
         try:
             conn = sqlite3.connect(
                 self.index_db,
-                timeout=_DB_BUSY_TIMEOUT_MS / 1000.0,
+                timeout=DB_BUSY_TIMEOUT_MS / 1000.0,
                 isolation_level=None,
             )
         except sqlite3.DatabaseError:
             return None
         try:
-            conn.execute(f"PRAGMA busy_timeout = {_DB_BUSY_TIMEOUT_MS}")
+            conn.execute(f"PRAGMA busy_timeout = {DB_BUSY_TIMEOUT_MS}")
             conn.execute("PRAGMA synchronous = FULL")
-            conn.execute(f"PRAGMA journal_size_limit = {_JOURNAL_SIZE_LIMIT_BYTES}")
+            conn.execute(f"PRAGMA journal_size_limit = {JOURNAL_SIZE_LIMIT_BYTES}")
             app_id = int(
-                _run_with_busy_retry(
+                run_with_busy_retry(
                     lambda: conn.execute("PRAGMA application_id").fetchone()[0],
                     db_path=self.index_db,
                 )
@@ -278,7 +274,7 @@ class NotesHybridIndex:
                     f"application_id 0x{app_id:08X}."
                 )
             version = int(
-                _run_with_busy_retry(
+                run_with_busy_retry(
                     lambda: conn.execute("PRAGMA user_version").fetchone()[0],
                     db_path=self.index_db,
                 )
@@ -286,7 +282,7 @@ class NotesHybridIndex:
             if app_id != _INDEX_APPLICATION_ID or version != _INDEX_SCHEMA_VERSION:
                 conn.close()
                 return None
-            _run_with_busy_retry(
+            run_with_busy_retry(
                 lambda: (
                     conn.execute("SELECT key, value FROM index_meta LIMIT 1").fetchall(),
                     conn.execute("SELECT file_path FROM note_files LIMIT 1").fetchall(),
@@ -386,7 +382,7 @@ class NotesHybridIndex:
         with closing(conn) as idx_conn:
             existing_files: dict[str, tuple[str, int, int, str]] = {}
             if not clear_existing and not created_fresh:
-                rows = _run_with_busy_retry(
+                rows = run_with_busy_retry(
                     lambda: idx_conn.execute(
                         "SELECT file_path, root_dir, mtime_ns, size, sha256 FROM note_files"
                     ).fetchall(),
@@ -472,16 +468,16 @@ class NotesHybridIndex:
                     )
 
             if clear_existing or created_fresh or removed_paths or to_touch or to_upsert:
-                _run_write_tx(idx_conn, self.index_db, _apply)
+                run_write_tx(idx_conn, self.index_db, _apply)
 
             total_files = int(
-                _run_with_busy_retry(
+                run_with_busy_retry(
                     lambda: idx_conn.execute("SELECT COUNT(*) FROM note_files").fetchone()[0],
                     db_path=self.index_db,
                 )
             )
             total_chunks = int(
-                _run_with_busy_retry(
+                run_with_busy_retry(
                     lambda: idx_conn.execute("SELECT COUNT(*) FROM note_chunks").fetchone()[0],
                     db_path=self.index_db,
                 )
@@ -518,9 +514,9 @@ class NotesHybridIndex:
         """只读统计已有向量条数"""
         if not self.index_db.is_file():
             return 0
-        with closing(_connect_index_readonly(self.index_db)) as conn:
+        with closing(connect_readonly(self.index_db)) as conn:
             if model_key:
-                row = _run_with_busy_retry(
+                row = run_with_busy_retry(
                     lambda: conn.execute(
                         "SELECT COUNT(*) FROM note_chunk_vectors WHERE model_key = ?",
                         (model_key,),
@@ -528,7 +524,7 @@ class NotesHybridIndex:
                     db_path=self.index_db,
                 )
             else:
-                row = _run_with_busy_retry(
+                row = run_with_busy_retry(
                     lambda: conn.execute("SELECT COUNT(*) FROM note_chunk_vectors").fetchone(),
                     db_path=self.index_db,
                 )
@@ -543,7 +539,7 @@ class NotesHybridIndex:
             if conn is None:
                 return
             with closing(conn) as idx_conn:
-                row = _run_with_busy_retry(
+                row = run_with_busy_retry(
                     lambda: idx_conn.execute(
                         "SELECT value FROM index_meta WHERE key = 'embedding_model_key'"
                     ).fetchone(),
@@ -560,7 +556,7 @@ class NotesHybridIndex:
                         ("embedding_model_key", model_key),
                     )
 
-                _run_write_tx(idx_conn, self.index_db, _reset_vectors)
+                run_write_tx(idx_conn, self.index_db, _reset_vectors)
         finally:
             lock.release()
 
@@ -573,9 +569,9 @@ class NotesHybridIndex:
         """只读查询缺失向量的分块（优先最新块），返回 (待计算列表, 剩余总待算条数)"""
         if not self.index_db.is_file():
             return [], 0
-        with closing(_connect_index_readonly(self.index_db)) as conn:
+        with closing(connect_readonly(self.index_db)) as conn:
             total_pending = int(
-                _run_with_busy_retry(
+                run_with_busy_retry(
                     lambda: conn.execute(
                         """
                         SELECT COUNT(*)
@@ -603,7 +599,7 @@ class NotesHybridIndex:
             if max_chunks is not None:
                 sql += " LIMIT ?"
                 params.append(max_chunks)
-            rows = _run_with_busy_retry(
+            rows = run_with_busy_retry(
                 lambda: conn.execute(sql, params).fetchall(),
                 db_path=self.index_db,
             )
@@ -647,7 +643,7 @@ class NotesHybridIndex:
                         )
                         written += 1
 
-                _run_write_tx(idx_conn, self.index_db, _write)
+                run_write_tx(idx_conn, self.index_db, _write)
                 return written
         finally:
             lock.release()
@@ -748,26 +744,26 @@ class NotesHybridIndex:
                 embedding_enabled=emb_enabled,
                 rerank_enabled=rr_enabled,
             )
-        with closing(_connect_index_readonly(self.index_db)) as conn:
+        with closing(connect_readonly(self.index_db)) as conn:
             total_files = int(
-                _run_with_busy_retry(
+                run_with_busy_retry(
                     lambda: conn.execute("SELECT COUNT(*) FROM note_files").fetchone()[0],
                     db_path=self.index_db,
                 )
             )
             total_chunks = int(
-                _run_with_busy_retry(
+                run_with_busy_retry(
                     lambda: conn.execute("SELECT COUNT(*) FROM note_chunks").fetchone()[0],
                     db_path=self.index_db,
                 )
             )
             embedded_chunks = int(
-                _run_with_busy_retry(
+                run_with_busy_retry(
                     lambda: conn.execute("SELECT COUNT(*) FROM note_chunk_vectors").fetchone()[0],
                     db_path=self.index_db,
                 )
             )
-            row = _run_with_busy_retry(
+            row = run_with_busy_retry(
                 lambda: conn.execute(
                     "SELECT value FROM index_meta WHERE key = 'embedding_model_key'"
                 ).fetchone(),
@@ -965,12 +961,12 @@ class NotesHybridIndex:
             list[str],
             bool,
         ]:
-            with closing(_connect_index_readonly(self.index_db)) as conn:
+            with closing(connect_readonly(self.index_db)) as conn:
                 fts_hits: list[tuple[int, float]] = []
                 highlight_terms: list[str] = []
                 relaxed_or = False
                 if use_fts:
-                    fts_hits, highlight_terms, relaxed_or = _run_with_busy_retry(
+                    fts_hits, highlight_terms, relaxed_or = run_with_busy_retry(
                         lambda: self._search_fts_chunks(
                             conn,
                             query=cleaned_query,
@@ -984,7 +980,7 @@ class NotesHybridIndex:
 
                 vec_hits: list[tuple[int, float]] = []
                 if use_vector and query_vec is not None and embedder is not None:
-                    vec_hits = _run_with_busy_retry(
+                    vec_hits = run_with_busy_retry(
                         lambda: self._search_vector_chunks(
                             conn,
                             query_vec=query_vec,
@@ -1005,7 +1001,7 @@ class NotesHybridIndex:
                     rrf_k=ret_cfg.rrf_k,
                     top_n=max(ret_cfg.rerank.top_n, clamped_limit * MAX_SNIPPETS_PER_FILE * 2),
                 )
-                chunk_map = _run_with_busy_retry(
+                chunk_map = run_with_busy_retry(
                     lambda: self._load_chunks_by_ids(conn, [cid for cid, _, _ in fused]),
                     db_path=self.index_db,
                 )

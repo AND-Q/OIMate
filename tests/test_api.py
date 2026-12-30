@@ -19,8 +19,8 @@ from oimate.config import ApiConfig, Config, PolicyConfig, load_config
 from oimate.im import DaemonConfigError, build_service_plan, run_unified_daemon
 from oimate.providers.base import TokenUsage, ToolCall
 from oimate.session.events import AssistantMessageEvent, CompactionEvent, ToolResultEvent
-from oimate.session.lock import FileLock
 from oimate.session.store import SessionStore
+from oimate.storage.lock import FileLock
 from oimate.tools.base import ToolRegistry
 from oimate.tools.filesystem import ReadFileTool
 from oimate.tools.shell import ShellTool

@@ -420,7 +420,8 @@ src/oimate/
 ├── im/                               # L3: 飞书长连接通道、双向审批网关、systemd/launchd 托管
 ├── api/                              # L3: FastAPI HTTP+SSE 远程网关（鉴权、流式对话、异步审批）
 ├── core/                             # L2: loop, context, compaction, rules, subagent, cron, notes_index/
-├── session/                          # L2: events, store (WAL), lock (多进程锁), search (FTS5)
+├── session/                          # L2: events, store (WAL), search (FTS5)
+├── storage/                          # L2: lock (多进程锁), sqlite (WAL 事务重试), fts (CJK FTS5 辅助)
 ├── policy/                           # L2: gatekeeper, reviewer, read_tracking, doom_loop
 ├── tools/                            # L1: filesystem/, search/, web/, skills/, shell, memory, todo, mcp
 └── providers/                        # L0: base, openai_compat, embedding (/v1/embeddings), rerank (/v1/rerank|/reranks)

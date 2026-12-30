@@ -3,13 +3,10 @@
 from __future__ import annotations
 
 import os
-import random
 import re
 import secrets
 import sqlite3
 import tempfile
-import time
-from collections.abc import Callable
 from contextlib import closing, suppress
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -21,14 +18,19 @@ from oimate.session.events import (
     SessionStartEvent,
     parse_session_event,
 )
-from oimate.session.lock import (
+from oimate.storage.lock import (
     FileLock,
     SessionConflictError,
     SessionLockError,
     SessionStorageBusyError,
-    is_sqlite_busy_error,
     lock_path_for_internal,
     lock_path_for_session,
+)
+from oimate.storage.sqlite import (
+    DB_BUSY_TIMEOUT_MS,
+    JOURNAL_SIZE_LIMIT_BYTES,
+    run_with_busy_retry,
+    run_write_tx,
 )
 
 # 所有会话共用 sessions 目录下的同一个数据库文件
@@ -40,13 +42,8 @@ SPILL_WRAP_WIDTH = 1_000
 # 表结构版本，记录在 PRAGMA user_version 中；修改表结构时递增
 _SCHEMA_VERSION = 1
 
-# 短 SQLite busy_timeout 配合应用层随机抖动重试，避免多进程同步撞锁
-_DB_BUSY_TIMEOUT_MS = 2_000
-_DB_RETRY_BUDGET_S = 10.0
+# 冷启动建表协调锁等待上限（秒）
 _DB_INIT_LOCK_TIMEOUT_S = 10.0
-
-# 限制 WAL 文件自动回收上限为 64 MiB，防止长期运行后日志无限膨胀
-_JOURNAL_SIZE_LIMIT_BYTES = 64 * 1024 * 1024
 
 # 自动生成 session_id 极低概率撞锁时的最大重试次数
 _CREATE_ID_RETRY_LIMIT = 5
@@ -74,35 +71,6 @@ def generate_session_id() -> str:
     return f"{stamp}-{suffix}"
 
 
-def _run_with_busy_retry[T](
-    operation: Callable[[], T],
-    *,
-    db_path: Path,
-    budget_s: float | None = None,
-) -> T:
-    """对 SQLite 瞬态锁忙执行带随机抖动的有界退避重试，超限后抛出 SessionStorageBusyError"""
-    effective_budget = _DB_RETRY_BUDGET_S if budget_s is None else budget_s
-    started = time.monotonic()
-    deadline = started + max(0.0, effective_budget)
-    while True:
-        try:
-            return operation()
-        except sqlite3.OperationalError as exc:
-            if not is_sqlite_busy_error(exc):
-                raise
-            now = time.monotonic()
-            remaining = deadline - now
-            if remaining <= 0.0:
-                raise SessionStorageBusyError(
-                    f"Session database {db_path} remained busy after "
-                    f"{effective_budget:.1f}s: {exc}"
-                ) from exc
-            elapsed = now - started
-            # 前 2 秒短抖动快试，之后放宽步长错峰，避免多进程惊群撞锁
-            delay = random.uniform(0.02, 0.12) if elapsed < 2.0 else random.uniform(0.15, 0.45)
-            time.sleep(min(remaining, delay))
-
-
 def _initialize_schema_if_needed(conn: sqlite3.Connection, db_path: Path) -> int:
     """仅在冷启动（user_version==0）时串行开启 WAL、建表并写入 schema 版本"""
     init_lock = FileLock(
@@ -112,7 +80,7 @@ def _initialize_schema_if_needed(conn: sqlite3.Connection, db_path: Path) -> int
     init_lock.acquire(timeout=_DB_INIT_LOCK_TIMEOUT_S)
     try:
         version = int(
-            _run_with_busy_retry(
+            run_with_busy_retry(
                 lambda: conn.execute("PRAGMA user_version").fetchone()[0],
                 db_path=db_path,
             )
@@ -121,7 +89,7 @@ def _initialize_schema_if_needed(conn: sqlite3.Connection, db_path: Path) -> int
             return version
 
         # PRAGMA journal_mode = WAL 必须在事务外执行，且可能绕过 busy_timeout，需显式重试
-        _run_with_busy_retry(
+        run_with_busy_retry(
             lambda: conn.execute("PRAGMA journal_mode = WAL").fetchone(),
             db_path=db_path,
         )
@@ -142,7 +110,7 @@ def _initialize_schema_if_needed(conn: sqlite3.Connection, db_path: Path) -> int
                         conn.execute("ROLLBACK")
                 raise
 
-        return _run_with_busy_retry(_create_tables, db_path=db_path)
+        return run_with_busy_retry(_create_tables, db_path=db_path)
     finally:
         init_lock.release()
 
@@ -152,15 +120,15 @@ def _connect(db_path: Path) -> sqlite3.Connection:
     db_path.parent.mkdir(parents=True, exist_ok=True)
     conn = sqlite3.connect(
         db_path,
-        timeout=_DB_BUSY_TIMEOUT_MS / 1000.0,
+        timeout=DB_BUSY_TIMEOUT_MS / 1000.0,
         isolation_level=None,
     )
     try:
-        conn.execute(f"PRAGMA busy_timeout = {_DB_BUSY_TIMEOUT_MS}")
+        conn.execute(f"PRAGMA busy_timeout = {DB_BUSY_TIMEOUT_MS}")
         conn.execute("PRAGMA synchronous = FULL")
-        conn.execute(f"PRAGMA journal_size_limit = {_JOURNAL_SIZE_LIMIT_BYTES}")
+        conn.execute(f"PRAGMA journal_size_limit = {JOURNAL_SIZE_LIMIT_BYTES}")
         version = int(
-            _run_with_busy_retry(
+            run_with_busy_retry(
                 lambda: conn.execute("PRAGMA user_version").fetchone()[0],
                 db_path=db_path,
             )
@@ -185,34 +153,12 @@ def _connect(db_path: Path) -> sqlite3.Connection:
     return conn
 
 
-def _run_write_tx[T](
-    conn: sqlite3.Connection,
-    db_path: Path,
-    operation: Callable[[sqlite3.Connection], T],
-) -> T:
-    """在显式 BEGIN IMMEDIATE 事务中执行写入，并仅对瞬态锁忙做抖动重试"""
-
-    def _attempt() -> T:
-        conn.execute("BEGIN IMMEDIATE")
-        try:
-            result = operation(conn)
-            conn.execute("COMMIT")
-            return result
-        except BaseException:
-            if conn.in_transaction:
-                with suppress(sqlite3.DatabaseError):
-                    conn.execute("ROLLBACK")
-            raise
-
-    return _run_with_busy_retry(_attempt, db_path=db_path)
-
-
 def _load_session_events(db_path: Path, session_id: str) -> list[SessionEvent]:
     """从数据库读取并校验指定会话的全部事件"""
     rows: list[tuple[int, str]] = []
     if db_path.is_file():
         with closing(_connect(db_path)) as conn:
-            rows = _run_with_busy_retry(
+            rows = run_with_busy_retry(
                 lambda: conn.execute(
                     "SELECT sequence, payload FROM events WHERE session_id = ? ORDER BY sequence",
                     (session_id,),
@@ -425,7 +371,7 @@ class SessionStore:
                 ) from exc
 
         with closing(_connect(self.db_path)) as conn:
-            _run_write_tx(conn, self.db_path, _insert)
+            run_write_tx(conn, self.db_path, _insert)
         self._events.append(event)
         self._next_sequence += 1
         return event
@@ -492,7 +438,7 @@ def list_sessions(
     if not db_path.is_file():
         return []
     with closing(_connect(db_path)) as conn:
-        rows = _run_with_busy_retry(
+        rows = run_with_busy_retry(
             lambda: conn.execute(
                 """
                 SELECT

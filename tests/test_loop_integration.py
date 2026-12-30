@@ -1518,10 +1518,33 @@ def test_layer_dependency_boundaries() -> None:
 
     for path in (src_root / "tools").rglob("*.py"):
         mods = imported_modules(path)
-        for forbidden in ("oimate.providers", "oimate.core", "oimate.session", "oimate.ui"):
+        for forbidden in (
+            "oimate.providers",
+            "oimate.core",
+            "oimate.session",
+            "oimate.storage",
+            "oimate.ui",
+        ):
             assert not any(m.startswith(forbidden) for m in mods), f"{path} imports {forbidden}"
 
-    for layer_dir in ("core", "session", "policy"):
+    for path in (src_root / "storage").rglob("*.py"):
+        mods = imported_modules(path)
+        for forbidden in (
+            "oimate.core",
+            "oimate.session",
+            "oimate.policy",
+            "oimate.providers",
+            "oimate.tools",
+            "oimate.ui",
+            "oimate.im",
+            "oimate.api",
+            "oimate.eval",
+        ):
+            assert not any(
+                m == forbidden or m.startswith(forbidden + ".") for m in mods
+            ), f"{path} violates storage base layer rule by importing {forbidden}"
+
+    for layer_dir in ("core", "session", "policy", "storage"):
         for path in (src_root / layer_dir).rglob("*.py"):
             mods = imported_modules(path)
             for forbidden in ("oimate.ui", "rich", "prompt_toolkit"):

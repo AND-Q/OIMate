@@ -109,8 +109,9 @@ This file provides guidance to coding agents when working with code in this repo
   - `skills/`（`store.py`, `load.py`, `save.py`）：`load_skill`、`save_skill`（`~/.oimate/skills/<name>/SKILL.md`）
   - `todo.py`：`todo_write`（无副作用计划清单，写入尾部 `tool_result`）
   - `mcp.py`：基于官方 `mcp` SDK 的 stdio MCP Client（`mcp__*` 命名空间隔离）
-- **L2 `src/oimate/session/`, `policy/`, `core/`**：核心 Harness 运行时（零 UI/`rich`/`prompt_toolkit` 依赖）
-  - `session/events.py`, `store.py`, `lock.py`, `search.py`：Append-only SQLite WAL 会话存储（`~/.oimate/sessions/sessions.db`，`PRAGMA user_version`，`(session_id, sequence)` 唯一约束，支持 `OIMATE_HOME` 覆盖）、跨进程文件锁与 `BEGIN IMMEDIATE` 事务重试（`SessionConflictError`）、写时落盘（`sessions/<id>/outputs/<call_id>.txt`），以及派生跨会话 FTS5 索引库 `search_index.db` 与 `session_search` 工具
+- **L2 `src/oimate/storage/`, `session/`, `policy/`, `core/`**：核心 Harness 运行时（零 UI/`rich`/`prompt_toolkit` 依赖）
+  - `storage/lock.py`, `sqlite.py`, `fts.py`：L2 公共存储底座（跨进程 POSIX 文件锁、`BEGIN IMMEDIATE` 写事务与锁忙抖动重试、只读 WAL 连接、CJK FTS5 分词与片段高亮）
+  - `session/events.py`, `store.py`, `search.py`：Append-only SQLite WAL 会话存储（`~/.oimate/sessions/sessions.db`，`PRAGMA user_version`，`(session_id, sequence)` 唯一约束，支持 `OIMATE_HOME` 覆盖）、写时落盘（`sessions/<id>/outputs/<call_id>.txt`），以及派生跨会话 FTS5 索引库 `search_index.db` 与 `session_search` 工具
   - `policy/gatekeeper.py`, `reviewer.py`, `read_tracking.py`, `doom_loop.py`：`auto`（独立无前缀 `AutoReviewer`，fail-closed 升人工）/ `manual` 双审批模式（仅 `once`/`deny`，无会话级免确认授权）、危险 shell 命令正则与 `web_fetch` URL 密钥审批前硬拦截、`memory` / `save_skill` / 非 `list` `cron_manage` 强制人工确认、写前必读与防陈旧检查、Doom-Loop 熔断（3 次提示 / 5 次终止）
   - `core/context.py`, `compaction.py`, `rules.py`, `loop.py`：不读磁盘的纯函数消息投影 `project_messages`、静态前缀快照与 `prefix_hash`、动态 `runtime_context` 固化、非破坏式自动/手动压缩（40%/60% 头尾抄本截断）、`AGENTS.md` 加载截断，以及 `AgentLoop` 主循环（`tool_call` 与 `tool_result` 严格成对）
   - `core/subagent.py`, `cron.py`, `notes_index/`（`chunking.py`, `index.py`, `tool.py`）：只读 `subagent` 隔离与 Token 汇总、声明式 Cron 调度（`jobs.toml`、`state.json`、`CronRunner`、`cron_manage`），以及纯文本笔记三阶段混合检索索引（派生 `notes_index.db` 与 `notes_search`）

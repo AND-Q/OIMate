@@ -44,8 +44,8 @@ from oimate.policy.gatekeeper import (
 from oimate.policy.reviewer import AutoReviewer
 from oimate.providers.base import ModelAdapter, TokenUsage
 from oimate.session.events import AssistantMessageEvent, SessionStartEvent, utc_now_iso
-from oimate.session.lock import FileLock, SessionLockError, read_lock_holder
 from oimate.session.store import SessionStore
+from oimate.storage.lock import FileLock, SessionLockError, read_lock_holder
 from oimate.tools.base import Tool, ToolRegistry
 
 # 配置缺失、凭证无效或双实例抢锁失败时的专用退出码（对应 sysexits EX_CONFIG），避免系统服务无限重启

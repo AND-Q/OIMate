@@ -14,15 +14,15 @@ import pytest
 
 from oimate import cli
 from oimate.session.events import AssistantMessageEvent, SessionStartEvent, UserMessageEvent
-from oimate.session.lock import (
+from oimate.session.search import SessionSearchIndex
+from oimate.session.store import SessionStore, list_sessions
+from oimate.storage.lock import (
     LOCKS_DIRNAME,
     FileLock,
     SessionLockError,
     SessionStorageBusyError,
     lock_path_for_session,
 )
-from oimate.session.search import SessionSearchIndex
-from oimate.session.store import SessionStore, list_sessions
 
 
 def _make_start(session_id: str, *, tool_names: list[str] | None = None) -> SessionStartEvent:
@@ -314,6 +314,7 @@ def test_sqlite_busy_never_misclassified_as_corruption(
     """SQLITE_BUSY 超限时必须抛 SessionStorageBusyError，绝不误判为库损坏或删库重建索引"""
     import oimate.session.search as search_mod
     import oimate.session.store as store_mod
+    import oimate.storage.sqlite as sqlite_mod
 
     sessions_dir = tmp_path / "sessions"
     sid = "20261205-193000-busy01"
@@ -326,9 +327,10 @@ def test_sqlite_busy_never_misclassified_as_corruption(
     assert initial_stats.messages_indexed == 1
 
     # 缩短测试等待窗口，快速验证锁忙分支
-    monkeypatch.setattr(store_mod, "_DB_BUSY_TIMEOUT_MS", 50)
-    monkeypatch.setattr(store_mod, "_DB_RETRY_BUDGET_S", 0.15)
-    monkeypatch.setattr(search_mod, "_DB_BUSY_TIMEOUT_MS", 50)
+    monkeypatch.setattr(sqlite_mod, "DB_BUSY_TIMEOUT_MS", 50)
+    monkeypatch.setattr(sqlite_mod, "DB_RETRY_BUDGET_S", 0.15)
+    monkeypatch.setattr(store_mod, "DB_BUSY_TIMEOUT_MS", 50)
+    monkeypatch.setattr(search_mod, "DB_BUSY_TIMEOUT_MS", 50)
 
     # 1) 外部独占事务锁住 sessions.db，append 应报 SessionStorageBusyError（而非损坏）
     blocker_db = sqlite3.connect(sessions_dir / "sessions.db", isolation_level=None)

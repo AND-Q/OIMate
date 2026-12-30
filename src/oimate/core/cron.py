@@ -29,8 +29,8 @@ from oimate.policy.gatekeeper import ApprovalMode, Gatekeeper
 from oimate.policy.reviewer import AutoReviewer
 from oimate.providers.base import ModelAdapter, TokenUsage
 from oimate.session.events import AssistantMessageEvent, SessionEvent, utc_now_iso
-from oimate.session.lock import FileLock, SessionLockError, read_lock_holder
 from oimate.session.store import SessionStore
+from oimate.storage.lock import FileLock, SessionLockError, read_lock_holder
 from oimate.tools.base import RiskLevel, Tool, ToolContext, ToolRegistry, ToolResult
 
 # 定时任务状态目录内文件与锁目录名称

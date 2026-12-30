@@ -26,10 +26,9 @@ from oimate.session.search import (
     SEARCH_INDEX_FILENAME,
     SessionSearchIndex,
     SessionSearchTool,
-    build_fts_query,
-    make_snippet,
 )
 from oimate.session.store import SessionStore
+from oimate.storage.fts import build_fts_query, make_snippet
 from oimate.tools.base import ToolContext, ToolRegistry
 from tests.mock_provider import MockModelAdapter, MockTurn
 

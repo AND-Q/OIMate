@@ -12,7 +12,8 @@ from oimate.session.events import (
     parse_session_event,
     utc_now_iso,
 )
-from oimate.session.lock import (
+from oimate.session.store import SessionStore, SessionSummary, generate_session_id, list_sessions
+from oimate.storage.lock import (
     FileLock,
     LockHolder,
     SessionConflictError,
@@ -20,7 +21,6 @@ from oimate.session.lock import (
     SessionStorageBusyError,
     SessionStorageError,
 )
-from oimate.session.store import SessionStore, SessionSummary, generate_session_id, list_sessions
 
 __all__ = [
     "ApprovalEvent",

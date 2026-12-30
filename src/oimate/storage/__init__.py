@@ -1,0 +1,61 @@
+"""L2 公共存储底座：跨进程文件锁、SQLite WAL 事务与重试、FTS5 检索辅助"""
+
+from oimate.storage.fts import (
+    DEFAULT_SNIPPET_CHARS,
+    build_fts_query,
+    collapse_whitespace,
+    make_snippet,
+    prepare_fts_text,
+    truncate_text,
+)
+from oimate.storage.lock import (
+    LOCKS_DIRNAME,
+    FileLock,
+    LockHolder,
+    SessionConflictError,
+    SessionLockError,
+    SessionStorageBusyError,
+    SessionStorageError,
+    is_sqlite_busy_error,
+    lock_path_for_internal,
+    lock_path_for_session,
+    read_lock_holder,
+)
+from oimate.storage.sqlite import (
+    DB_BUSY_TIMEOUT_MS,
+    DB_RETRY_BUDGET_S,
+    JOURNAL_SIZE_LIMIT_BYTES,
+    connect_readonly,
+    escape_like_prefix,
+    remove_sqlite_files,
+    run_with_busy_retry,
+    run_write_tx,
+)
+
+__all__ = [
+    "DB_BUSY_TIMEOUT_MS",
+    "DB_RETRY_BUDGET_S",
+    "DEFAULT_SNIPPET_CHARS",
+    "JOURNAL_SIZE_LIMIT_BYTES",
+    "LOCKS_DIRNAME",
+    "FileLock",
+    "LockHolder",
+    "SessionConflictError",
+    "SessionLockError",
+    "SessionStorageBusyError",
+    "SessionStorageError",
+    "build_fts_query",
+    "collapse_whitespace",
+    "connect_readonly",
+    "escape_like_prefix",
+    "is_sqlite_busy_error",
+    "lock_path_for_internal",
+    "lock_path_for_session",
+    "make_snippet",
+    "prepare_fts_text",
+    "read_lock_holder",
+    "remove_sqlite_files",
+    "run_with_busy_retry",
+    "run_write_tx",
+    "truncate_text",
+]

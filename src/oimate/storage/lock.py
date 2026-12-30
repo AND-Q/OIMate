@@ -1,4 +1,4 @@
-"""L2 跨进程文件锁与会话存储并发异常定义"""
+"""L2 跨进程文件锁与存储并发异常定义"""
 
 from __future__ import annotations
 
@@ -16,7 +16,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 
-# 锁文件集中存放在 sessions/.locks/ 下，不额外污染各会话目录
+# 锁文件集中存放在数据目录下的 .locks/ 子目录，不额外污染各业务目录
 LOCKS_DIRNAME = ".locks"
 
 # 可直接作为锁文件名的安全会话 ID 模式（不含路径分隔符与前导点号）
@@ -30,7 +30,7 @@ _SQLITE_BUSY_CODES = frozenset({5, 6})
 
 
 class SessionStorageError(RuntimeError):
-    """会话存储并发控制与锁异常基类"""
+    """存储并发控制与文件锁异常基类"""
 
 
 class SessionLockError(SessionStorageError):
@@ -101,9 +101,9 @@ def lock_path_for_session(sessions_dir: Path, session_id: str) -> Path:
     return locks_dir / filename
 
 
-def lock_path_for_internal(sessions_dir: Path, name: str) -> Path:
-    """返回内部协调资源（如 _db_init、_search_index）对应的锁文件路径"""
-    return sessions_dir / LOCKS_DIRNAME / f"_{name}.lock"
+def lock_path_for_internal(base_dir: Path, name: str) -> Path:
+    """返回内部协调资源（如 _db_init、_search_index、_notes_index）对应的锁文件路径"""
+    return base_dir / LOCKS_DIRNAME / f"_{name}.lock"
 
 
 def read_lock_holder(lock_path: Path) -> LockHolder | None:
