@@ -63,11 +63,12 @@ This file provides guidance to coding agents when working with code in this repo
 | **L3 交互与运维** | `src/oimate/{ui,gateway,api,eval}/`、`cli.py` | 终端 UI（`ui/`）、常驻守护与飞书长连接（`gateway/`）、FastAPI HTTP+SSE 网关（`api/`）、离线评测（`eval/`）、CLI 入口（`cli.py`） |
 | **配置** | `src/oimate/config.py` | `~/.oimate/config.toml` + `OIMATE_*` 环境变量 + CLI 参数；所有密钥与 Token 仅从环境变量读取 |
 
-**AST 强校验边界**（`tests/test_loop_integration.py::test_layer_dependency_boundaries`）：
-- `tools/` 禁止依赖 `providers`、`core`、`cron`、`retrieval`、`session`、`storage`、`ui`。
-- `storage/` 作为 L2 底座，禁止依赖任何上层或同层包（`core`/`cron`/`retrieval`/`session`/`policy`/`providers`/`tools`/`ui`/`gateway`/`api`/`eval`）。
+**AST 强校验边界**（`tests/test_loop_integration.py::test_layer_dependency_boundaries`，含相对导入解析）：
+- `providers/`（L0）禁止依赖 `tools/`、L2、L3 与终端库。
+- `tools/`（L1）禁止依赖 `providers/`、L2、L3 与终端库。
+- `storage/` 作为 L2 底座，禁止依赖任何同层或上下层业务包（`providers`/`tools`/其余 L2/L3 与终端库）。
 - `retrieval/` 禁止依赖 `session/`，公共存储能力统一复用 `storage/`。
-- 所有 L2 包（`core`/`cron`/`retrieval`/`session`/`policy`/`storage`）禁止依赖 `ui`、`rich`、`prompt_toolkit`。
+- 所有 L2 包（`core`/`cron`/`retrieval`/`session`/`policy`/`storage`）禁止依赖 L3（`ui`/`gateway`/`api`/`eval`/`cli`）、`rich` 与 `prompt_toolkit`。
 
 ## 关键不变量与防踩坑红线
 

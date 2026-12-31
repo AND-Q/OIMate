@@ -1502,62 +1502,90 @@ async def test_tool_approval_emitted_before_tool_execution_completes(tmp_path: P
 
 
 def test_layer_dependency_boundaries() -> None:
-    """检查各层依赖边界：L1 不能依赖 L0/L2/L3；L2 不能导入 ui、rich 或 prompt_toolkit"""
+    """检查四层架构 AST 依赖边界（含相对导入与跨包导出，阻止任何跨层反向依赖）"""
     src_root = Path(__file__).resolve().parent.parent / "src" / "oimate"
+    pkg_parent = src_root.parent
 
-    def imported_modules(py_file: Path) -> set[str]:
-        tree = ast.parse(py_file.read_text(encoding="utf-8"))
+    def collect_imported_modules(source: str, py_file: Path) -> set[str]:
+        tree = ast.parse(source)
+        pkg_parts = py_file.relative_to(pkg_parent).with_suffix("").parts[:-1]
         mods: set[str] = set()
         for node in ast.walk(tree):
             if isinstance(node, ast.Import):
                 for alias in node.names:
                     mods.add(alias.name)
-            elif isinstance(node, ast.ImportFrom) and node.module:
-                mods.add(node.module)
+            elif isinstance(node, ast.ImportFrom):
+                if node.level > 0:
+                    up = node.level - 1
+                    base_parts = pkg_parts[:-up] if up else pkg_parts
+                    prefix = ".".join(base_parts)
+                    if prefix and node.module:
+                        target = f"{prefix}.{node.module}"
+                    else:
+                        target = node.module or prefix
+                else:
+                    target = node.module or ""
+                if target:
+                    mods.add(target)
+                for alias in node.names:
+                    if alias.name == "*":
+                        continue
+                    mods.add(f"{target}.{alias.name}" if target else alias.name)
         return mods
 
-    for path in (src_root / "tools").rglob("*.py"):
-        mods = imported_modules(path)
-        for forbidden in (
-            "oimate.providers",
-            "oimate.core",
-            "oimate.cron",
-            "oimate.retrieval",
-            "oimate.session",
-            "oimate.storage",
-            "oimate.ui",
-        ):
-            assert not any(m.startswith(forbidden) for m in mods), f"{path} imports {forbidden}"
+    def matches(mod: str, forbidden: str) -> bool:
+        return mod == forbidden or mod.startswith(forbidden + ".")
 
-    for path in (src_root / "storage").rglob("*.py"):
-        mods = imported_modules(path)
-        for forbidden in (
-            "oimate.core",
-            "oimate.cron",
-            "oimate.retrieval",
-            "oimate.session",
-            "oimate.policy",
-            "oimate.providers",
-            "oimate.tools",
-            "oimate.ui",
-            "oimate.gateway",
-            "oimate.api",
-            "oimate.eval",
-        ):
-            assert not any(
-                m == forbidden or m.startswith(forbidden + ".") for m in mods
-            ), f"{path} violates storage base layer rule by importing {forbidden}"
-
-    for path in (src_root / "retrieval").rglob("*.py"):
-        mods = imported_modules(path)
-        assert not any(
-            m == "oimate.session" or m.startswith("oimate.session.") for m in mods
-        ), f"{path} should depend on oimate.storage rather than oimate.session"
-
-    for layer_dir in ("core", "cron", "retrieval", "session", "policy", "storage"):
-        for path in (src_root / layer_dir).rglob("*.py"):
-            mods = imported_modules(path)
-            for forbidden in ("oimate.ui", "rich", "prompt_toolkit"):
+    def assert_no_forbidden_imports(
+        directory: Path, forbidden_list: tuple[str, ...], rule_name: str
+    ) -> None:
+        for path in directory.rglob("*.py"):
+            mods = collect_imported_modules(path.read_text(encoding="utf-8"), path)
+            for forbidden in forbidden_list:
                 assert not any(
-                    m == forbidden or m.startswith(forbidden + ".") for m in mods
-                ), f"{path} violates L2 zero-UI rule by importing {forbidden}"
+                    matches(m, forbidden) for m in mods
+                ), f"{path} violates {rule_name} by importing {forbidden}"
+
+    l0 = ("oimate.providers",)
+    l1 = ("oimate.tools",)
+    l2 = (
+        "oimate.storage",
+        "oimate.session",
+        "oimate.policy",
+        "oimate.core",
+        "oimate.cron",
+        "oimate.retrieval",
+    )
+    l3 = ("oimate.ui", "oimate.gateway", "oimate.api", "oimate.eval", "oimate.cli")
+    ui_libs = ("rich", "prompt_toolkit")
+
+    # 自测相对导入与父包属性导入解析，避免守卫静默漏检
+    sample_file = src_root / "tools" / "web" / "fetch.py"
+    sample_mods = collect_imported_modules(
+        "from ...ui import terminal\nfrom ... import api\nfrom oimate import cli\n",
+        sample_file,
+    )
+    assert any(matches(m, "oimate.ui") for m in sample_mods)
+    assert any(matches(m, "oimate.api") for m in sample_mods)
+    assert any(matches(m, "oimate.cli") for m in sample_mods)
+
+    # L0 providers/ 独立于 L1/L2/L3 与终端库
+    assert_no_forbidden_imports(src_root / "providers", l1 + l2 + l3 + ui_libs, "L0 boundary")
+
+    # L1 tools/ 独立于 L0/L2/L3 与终端库
+    assert_no_forbidden_imports(src_root / "tools", l0 + l2 + l3 + ui_libs, "L1 boundary")
+
+    # L2 storage/ 底座不依赖任何同层或上下层业务包
+    storage_forbidden = l0 + l1 + tuple(m for m in l2 if m != "oimate.storage") + l3 + ui_libs
+    assert_no_forbidden_imports(src_root / "storage", storage_forbidden, "storage base layer rule")
+
+    # L2 retrieval/ 禁止依赖 session/，公共存储能力统一复用 storage/
+    assert_no_forbidden_imports(
+        src_root / "retrieval", ("oimate.session",), "retrieval/session separation rule"
+    )
+
+    # 全部 L2 包禁止反向依赖 L3 或终端库
+    for layer_dir in ("core", "cron", "retrieval", "session", "policy", "storage"):
+        assert_no_forbidden_imports(
+            src_root / layer_dir, l3 + ui_libs, "L2 zero-L3/UI boundary"
+        )
