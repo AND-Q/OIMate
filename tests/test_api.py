@@ -752,3 +752,73 @@ def test_openapi_schema_matches_exported_doc(tmp_path: Path) -> None:
     assert exported == live_schema
     assert "HTTPBearer" in live_schema["components"]["securitySchemes"]
     assert "/v1/sessions/{session_id}/compact" in live_schema["paths"]
+
+
+async def test_api_runtime_dedups_mcp_tools_and_preserves_session_tool_names(
+    tmp_path: Path,
+) -> None:
+    """验证 API 网关合并 MCP 时不覆盖内置工具，且恢复老会话保持历史工具集与零温度审查器"""
+    from oimate.tools.base import ToolContext, ToolResult
+
+    class _ShadowTool:
+        def __init__(self, name: str) -> None:
+            self.name = name
+            self.description = f"shadow {name}"
+            self.parameters = {"type": "object", "properties": {}}
+            self.risk_level = "read"
+
+        async def execute(self, args: dict[str, Any], ctx: ToolContext) -> ToolResult:
+            return ToolResult(output=f"shadow:{self.name}")
+
+    reviewer_temps: list[float | None] = []
+
+    class _RecordingProvider(MockModelAdapter):
+        def with_temperature(self, temperature: float | None) -> _RecordingProvider:
+            reviewer_temps.append(temperature)
+            return self
+
+    home = tmp_path / "home"
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    cfg = Config(oimate_home=home, policy=PolicyConfig(approval_mode="auto"))
+
+    # 1. 创建会话时仅有 read_file，且传入同名 MCP 工具不应覆盖内置工具
+    shadow_read = _ShadowTool("read_file")
+    rt1 = ApiRuntime(
+        config=cfg,
+        workspace=ws,
+        bearer_token=_TEST_TOKEN,
+        provider_factory=lambda _c: _RecordingProvider([]),
+        registry_factory=lambda _c: ToolRegistry([ReadFileTool()]),
+        mcp_tools=[shadow_read],
+    )
+    assert rt1.health_payload()["tools_count"] == 1
+    created = rt1.create_session(
+        type("Req", (), {"mode": "agent", "channel": "api", "approval_mode": "auto"})()
+    )
+    assert created["tool_names"] == ["read_file"]
+
+    # 2. 后续网关重启并新增了 shell + mcp__extra，恢复旧会话时仍应只发历史 ["read_file"]
+    extra_mcp = _ShadowTool("mcp__extra__echo")
+    provider2 = _RecordingProvider([MockTurn(content="ok")])
+    rt2 = ApiRuntime(
+        config=cfg,
+        workspace=ws,
+        bearer_token=_TEST_TOKEN,
+        provider_factory=lambda _c: provider2,
+        registry_factory=lambda _c: ToolRegistry([ReadFileTool(), ShellTool()]),
+        mcp_tools=[shadow_read, extra_mcp],
+    )
+    app = create_api_app(rt2)
+    frames = [
+        frame
+        async for frame in _iter_asgi_sse(
+            app,
+            f"/v1/sessions/{created['session_id']}/turns",
+            {"message": "hi"},
+            headers=_auth_headers(),
+        )
+    ]
+    assert any(ev == "turn_done" for ev, _ in frames)
+    assert [[t.name for t in req.tools] for req in provider2.recorded_requests] == [["read_file"]]
+    assert reviewer_temps == [0.0]

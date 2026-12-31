@@ -8,6 +8,13 @@ from oimate.core.context import (
     project_messages,
     tool_specs_from_registry,
 )
+from oimate.core.factory import (
+    build_default_registry,
+    build_gatekeeper,
+    build_session_registry,
+    build_session_setup,
+    create_agent_loop,
+)
 from oimate.core.loop import (
     AgentLoop,
     AssistantDoneEvent,
@@ -34,8 +41,13 @@ __all__ = [
     "ToolStartEvent",
     "TurnDoneEvent",
     "TurnErrorEvent",
+    "build_default_registry",
+    "build_gatekeeper",
+    "build_session_registry",
+    "build_session_setup",
     "build_runtime_context",
     "compute_prefix_hash",
+    "create_agent_loop",
     "project_messages",
     "tool_specs_from_registry",
 ]

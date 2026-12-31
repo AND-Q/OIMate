@@ -20,16 +20,18 @@ from fastapi.responses import JSONResponse, StreamingResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel, Field, field_validator
 
-from oimate.config import Config, PolicyConfig
+from oimate.config import Config
 from oimate.core.compaction import estimate_request_tokens
 from oimate.core.context import (
-    CHAT_SYSTEM_PROMPT,
-    DEFAULT_SYSTEM_PROMPT,
     project_messages,
     tool_specs_from_registry,
 )
+from oimate.core.factory import (
+    build_default_registry,
+    build_session_registry,
+    create_agent_loop,
+)
 from oimate.core.loop import (
-    AgentLoop,
     CompactionNoticeEvent,
     ReasoningDeltaEvent,
     TextDeltaEvent,
@@ -43,9 +45,7 @@ from oimate.policy.gatekeeper import (
     ApprovalMode,
     ApprovalRequest,
     ApprovalResponse,
-    Gatekeeper,
 )
-from oimate.policy.reviewer import AutoReviewer
 from oimate.providers.base import ModelAdapter, TokenUsage, ToolSpec
 from oimate.session.events import (
     AssistantMessageEvent,
@@ -406,7 +406,7 @@ class ApiRuntime:
         workspace: Path,
         bearer_token: str,
         provider_factory: Callable[[Config], ModelAdapter],
-        registry_factory: Callable[[Config], ToolRegistry],
+        registry_factory: Callable[[Config], ToolRegistry] = build_default_registry,
         mcp_tools: Sequence[Tool] = (),
         on_log: Callable[[str], None] | None = None,
     ) -> None:
@@ -433,14 +433,20 @@ class ApiRuntime:
             return False
         return hmac.compare_digest(candidate, self._bearer_token)
 
-    def _build_registry(self, mode: SessionMode) -> ToolRegistry:
-        """按会话模式构造工具注册表（chat 为空，agent 包含内置工具与共享 MCP 工具）"""
+    def _build_registry(
+        self,
+        mode: SessionMode,
+        *,
+        session_tool_names: Sequence[str] | None = None,
+    ) -> ToolRegistry:
+        """按会话模式与历史工具清单构造工具注册表（chat 为空，agent 内置优先合并 MCP）"""
         if mode == "chat":
             return ToolRegistry()
-        registry = self._registry_factory(self.config)
-        for tool in self._mcp_tools:
-            registry.register(tool)
-        return registry
+        return build_session_registry(
+            self._registry_factory(self.config),
+            extra_tools=self._mcp_tools,
+            session_tool_names=session_tool_names,
+        )
 
     def _context_status_dict(
         self,
@@ -529,7 +535,9 @@ class ApiRuntime:
             self.config.policy.approval_mode,
         )
         detail = _summarize_session_detail(store.events, default_approval_mode=mode)
-        registry = self._build_registry(detail["mode"])
+        first = store.events[0]
+        session_tool_names = first.tool_names if isinstance(first, SessionStartEvent) else None
+        registry = self._build_registry(detail["mode"], session_tool_names=session_tool_names)
         detail["context"] = self._context_status_dict(
             store.events,
             tool_specs_from_registry(registry),
@@ -538,16 +546,8 @@ class ApiRuntime:
 
     def create_session(self, req: CreateSessionRequest) -> dict[str, Any]:
         """创建新会话并冻结静态前缀写入 session_start 事件"""
-        registry = self._build_registry(req.mode)
         provider = self._provider_factory(self.config)
         approval_mode = req.approval_mode or self.config.policy.approval_mode
-        policy_cfg = PolicyConfig(
-            approval_mode=approval_mode,
-            allow_tools=list(self.config.policy.allow_tools),
-            deny_tools=list(self.config.policy.deny_tools),
-            deny_shell_patterns=list(self.config.policy.deny_shell_patterns),
-        )
-        gatekeeper = Gatekeeper(policy_cfg)
         store = SessionStore.create(
             self.config.sessions_dir,
             lock=True,
@@ -555,17 +555,16 @@ class ApiRuntime:
             lock_owner="api",
         )
         try:
-            system_prompt = (
-                CHAT_SYSTEM_PROMPT if req.mode == "chat" else DEFAULT_SYSTEM_PROMPT
-            )
-            loop = AgentLoop(
+            loop = create_agent_loop(
                 provider=provider,
                 store=store,
-                registry=registry,
-                gatekeeper=gatekeeper,
-                workspace=self.workspace,
                 config=self.config,
-                system_prompt=system_prompt,
+                workspace=self.workspace,
+                base_registry=self._registry_factory(self.config),
+                extra_tools=self._mcp_tools,
+                session_tool_names=() if req.mode == "chat" else None,
+                approval_mode=approval_mode,
+                enable_reviewer=False,
                 channel=req.channel,
             )
             start_event = loop.ensure_started()
@@ -666,7 +665,6 @@ class ApiRuntime:
         try:
             first = store.events[0]
             assert isinstance(first, SessionStartEvent)
-            session_mode: SessionMode = "agent" if first.tool_names else "chat"
             approval_mode = self._session_approval_modes.get(
                 session_id,
                 self.config.policy.approval_mode,
@@ -674,25 +672,15 @@ class ApiRuntime:
             saved_ws = Path(first.workspace).expanduser()
             effective_ws = saved_ws.resolve() if saved_ws.is_dir() else self.workspace
             provider = self._provider_factory(self.config)
-            registry = self._build_registry(session_mode)
-            policy_cfg = PolicyConfig(
-                approval_mode=approval_mode,
-                allow_tools=list(self.config.policy.allow_tools),
-                deny_tools=list(self.config.policy.deny_tools),
-                deny_shell_patterns=list(self.config.policy.deny_shell_patterns),
-            )
-            gatekeeper = Gatekeeper(policy_cfg)
-            system_prompt = (
-                CHAT_SYSTEM_PROMPT if session_mode == "chat" else DEFAULT_SYSTEM_PROMPT
-            )
-            loop = AgentLoop(
+            loop = create_agent_loop(
                 provider=provider,
                 store=store,
-                registry=registry,
-                gatekeeper=gatekeeper,
-                workspace=effective_ws,
                 config=self.config,
-                system_prompt=system_prompt,
+                workspace=effective_ws,
+                base_registry=self._registry_factory(self.config),
+                extra_tools=self._mcp_tools,
+                approval_mode=approval_mode,
+                enable_reviewer=False,
                 session_kind=first.session_kind,
                 channel=first.channel,
             )
@@ -708,7 +696,7 @@ class ApiRuntime:
                 "prefix_hash": loop.active_prefix_hash(),
                 "context": self._context_status_dict(
                     store.events,
-                    tool_specs_from_registry(registry),
+                    tool_specs_from_registry(loop.registry),
                 ),
             }
         finally:
@@ -773,8 +761,6 @@ class ApiRuntime:
         saved_ws = Path(first.workspace).expanduser()
         effective_ws = saved_ws.resolve() if saved_ws.is_dir() else self.workspace
         provider = self._provider_factory(self.config)
-        registry = self._build_registry(session_mode)
-        tool_specs = tool_specs_from_registry(registry)
         queue: asyncio.Queue[tuple[str, dict[str, Any]] | None] = asyncio.Queue()
         turn_id = f"turn_{secrets.token_hex(6)}"
 
@@ -812,32 +798,20 @@ class ApiRuntime:
             finally:
                 self._pending_approvals.pop(approval_id, None)
 
-        policy_cfg = PolicyConfig(
-            approval_mode=approval_mode,
-            allow_tools=list(self.config.policy.allow_tools),
-            deny_tools=list(self.config.policy.deny_tools),
-            deny_shell_patterns=list(self.config.policy.deny_shell_patterns),
-        )
-        reviewer = AutoReviewer(provider) if session_mode == "agent" else None
-        gatekeeper = Gatekeeper(
-            policy_cfg,
-            approval_callback=_approval_callback,
-            reviewer=reviewer,
-        )
-        system_prompt = (
-            CHAT_SYSTEM_PROMPT if session_mode == "chat" else DEFAULT_SYSTEM_PROMPT
-        )
-        loop = AgentLoop(
+        loop = create_agent_loop(
             provider=provider,
             store=store,
-            registry=registry,
-            gatekeeper=gatekeeper,
-            workspace=effective_ws,
             config=self.config,
-            system_prompt=system_prompt,
+            workspace=effective_ws,
+            base_registry=self._registry_factory(self.config),
+            extra_tools=self._mcp_tools,
+            approval_mode=approval_mode,
+            approval_callback=_approval_callback,
+            enable_reviewer=(session_mode == "agent"),
             session_kind=first.session_kind,
             channel=first.channel,
         )
+        tool_specs = tool_specs_from_registry(loop.registry)
 
         async def _producer() -> None:
             try:

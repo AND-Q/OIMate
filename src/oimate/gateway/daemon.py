@@ -18,8 +18,8 @@ from typing import Any, Literal, Protocol
 
 from pydantic import BaseModel, Field
 
-from oimate.config import Config, PolicyConfig
-from oimate.core.context import DEFAULT_SYSTEM_PROMPT
+from oimate.config import Config
+from oimate.core.factory import build_default_registry, create_agent_loop
 from oimate.core.loop import (
     AgentLoop,
     TextDeltaEvent,
@@ -39,11 +39,9 @@ from oimate.policy.gatekeeper import (
     ApprovalMode,
     ApprovalRequest,
     ApprovalResponse,
-    Gatekeeper,
 )
-from oimate.policy.reviewer import AutoReviewer
 from oimate.providers.base import ModelAdapter, TokenUsage
-from oimate.session.events import AssistantMessageEvent, SessionStartEvent, utc_now_iso
+from oimate.session.events import AssistantMessageEvent, utc_now_iso
 from oimate.session.store import SessionStore
 from oimate.storage.lock import FileLock, SessionLockError, read_lock_holder
 from oimate.tools.base import Tool, ToolRegistry
@@ -482,7 +480,7 @@ class IMGateway:
         channel: IMChannel,
         workspace: Path,
         provider_factory: Callable[[Config], ModelAdapter],
-        registry_factory: Callable[[Config], ToolRegistry],
+        registry_factory: Callable[[Config], ToolRegistry] = build_default_registry,
         mcp_tools: Sequence[Tool] = (),
         mcp_server_counts: dict[str, int] | None = None,
         state_store: IMStateStore | None = None,
@@ -958,38 +956,16 @@ class IMGateway:
         approval_mode: ApprovalMode,
         approval_callback: Callable[[ApprovalRequest], Awaitable[ApprovalResponse]] | None,
     ) -> AgentLoop:
-        provider = self._provider_factory(self.config)
-        base_registry = self._registry_factory(self.config)
-        builtin_tools = base_registry.all_sorted()
-        builtin_names = {tool.name for tool in builtin_tools}
-        extra_unique = [tool for tool in self._mcp_tools if tool.name not in builtin_names]
-        # 若恢复已有会话，尽量按历史工具集组装以复用 Prefix Cache
-        if store.events and isinstance(store.events[0], SessionStartEvent):
-            all_tools = [*builtin_tools, *extra_unique]
-            all_map = {tool.name: tool for tool in all_tools}
-            selected = [all_map[n] for n in store.events[0].tool_names if n in all_map]
-            registry = ToolRegistry(selected) if selected else ToolRegistry(all_tools)
-        else:
-            registry = ToolRegistry([*builtin_tools, *extra_unique])
-
-        policy = PolicyConfig(
-            approval_mode=approval_mode,
-            allow_tools=list(self.config.policy.allow_tools),
-            deny_tools=list(self.config.policy.deny_tools),
-            deny_shell_patterns=list(self.config.policy.deny_shell_patterns),
-        )
-        with_temp = getattr(provider, "with_temperature", None)
-        reviewer_provider = with_temp(0.0) if callable(with_temp) else provider
-        reviewer = AutoReviewer(reviewer_provider) if approval_mode == "auto" else None
-        gatekeeper = Gatekeeper(policy, approval_callback=approval_callback, reviewer=reviewer)
-        return AgentLoop(
-            provider=provider,
+        return create_agent_loop(
+            provider=self._provider_factory(self.config),
             store=store,
-            registry=registry,
-            gatekeeper=gatekeeper,
-            workspace=self.workspace,
             config=self.config,
-            system_prompt=DEFAULT_SYSTEM_PROMPT,
+            workspace=self.workspace,
+            base_registry=self._registry_factory(self.config),
+            extra_tools=self._mcp_tools,
+            approval_mode=approval_mode,
+            approval_callback=approval_callback,
+            enable_reviewer=(approval_mode == "auto"),
             session_kind="interactive",
             channel=self.channel.name,
         )
@@ -1383,7 +1359,7 @@ async def run_unified_daemon(
     use_mcp: bool,
     channel_factory: Callable[[Config], IMChannel] | None,
     provider_factory: Callable[[Config], ModelAdapter],
-    registry_factory: Callable[[Config], ToolRegistry],
+    registry_factory: Callable[[Config], ToolRegistry] = build_default_registry,
     enable_api: bool = False,
     api_server_factory: Callable[
         [Config, Path, str, Sequence[Tool], asyncio.Event, Callable[[str], None]],

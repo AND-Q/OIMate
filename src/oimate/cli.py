@@ -18,12 +18,16 @@ from rich.markup import escape as escape_markup
 
 from oimate.api import ApiRuntime, serve_api
 from oimate.config import Config, load_config, resolve_oimate_home
-from oimate.core.context import CHAT_SYSTEM_PROMPT, DEFAULT_SYSTEM_PROMPT
+from oimate.core.factory import (
+    build_default_registry,
+    create_agent_loop,
+)
+from oimate.core.factory import (
+    build_session_setup as build_session_setup,
+)
 from oimate.core.loop import AgentLoop
-from oimate.core.subagent import SubagentTool
 from oimate.cron import (
     JOBS_FILENAME,
-    CronManageTool,
     CronRunner,
     CronStateStore,
     load_cron_jobs,
@@ -59,28 +63,18 @@ from oimate.gateway import (
     service_status,
     uninstall_service,
 )
-from oimate.policy.gatekeeper import Gatekeeper
-from oimate.policy.reviewer import AutoReviewer
 from oimate.providers.openai_compat import OpenAICompatAdapter
 from oimate.retrieval import (
     NotesHybridIndex,
-    NotesSearchTool,
     RetrievalMode,
     build_embedding_adapter,
     build_rerank_adapter,
 )
 from oimate.session.events import SessionStartEvent
-from oimate.session.search import SessionSearchIndex, SessionSearchTool
+from oimate.session.search import SessionSearchIndex
 from oimate.session.store import SessionStore, list_sessions
-from oimate.tools.base import Tool, ToolRegistry
-from oimate.tools.filesystem import EditFileTool, ReadFileTool, WriteFileTool
+from oimate.tools.base import Tool
 from oimate.tools.mcp import McpManager, McpServerSpec, parse_mcp_server_name
-from oimate.tools.memory import MemoryTool
-from oimate.tools.search import GlobTool, GrepTool
-from oimate.tools.shell import ShellTool
-from oimate.tools.skills import LoadSkillTool, SaveSkillTool
-from oimate.tools.todo import TodoWriteTool
-from oimate.tools.web import WebFetchTool, WebSearchTool
 from oimate.ui.terminal import (
     TerminalUI,
     render_compaction_eval_report,
@@ -96,68 +90,6 @@ from oimate.ui.terminal import (
     render_session_trace,
     render_sessions_list,
 )
-
-
-def build_default_registry(config: Config | None = None) -> ToolRegistry:
-    """注册内置基础工具，ToolRegistry 会自动按名称字典序排序"""
-    search_tool = (
-        WebSearchTool(
-            provider=config.web_search.provider,
-            base_url=config.web_search.base_url,
-            api_key_env=config.web_search.api_key_env,
-            timeout_s=config.web_search.timeout_s,
-        )
-        if config is not None
-        else WebSearchTool()
-    )
-    memory_tool = MemoryTool(memory_dir=config.memory_dir if config is not None else None)
-    skills_dir = config.skills_dir if config is not None else None
-    sessions_dir = config.sessions_dir if config is not None else None
-    effective_config = config or Config()
-    return ToolRegistry(
-        [
-            CronManageTool(cron_dir=effective_config.cron_dir),
-            ReadFileTool(),
-            WriteFileTool(),
-            EditFileTool(),
-            GlobTool(),
-            GrepTool(),
-            memory_tool,
-            LoadSkillTool(skills_dir=skills_dir),
-            SaveSkillTool(skills_dir=skills_dir),
-            NotesSearchTool(config=effective_config),
-            SessionSearchTool(sessions_dir=sessions_dir),
-            SubagentTool(config=effective_config),
-            TodoWriteTool(),
-            WebFetchTool(
-                timeout_s=effective_config.web_fetch.timeout_s,
-                allow_fake_ip=effective_config.web_fetch.allow_fake_ip,
-            ),
-            search_tool,
-            ShellTool(),
-        ]
-    )
-
-
-def build_session_setup(
-    tool_names: list[str],
-    config: Config | None = None,
-    extra_tools: Sequence[Tool] | None = None,
-) -> tuple[ToolRegistry, str]:
-    """按会话的工具名列表组装工具集与系统提示词；列表为空表示 oimate chat 的纯对话会话"""
-    available: dict[str, Tool] = {
-        tool.name: tool for tool in build_default_registry(config).all_sorted()
-    }
-    for tool in extra_tools or ():
-        # 内置工具名优先，防止外部 MCP 工具覆盖内置工具
-        if tool.name not in available:
-            available[tool.name] = tool
-    missing = [name for name in tool_names if name not in available]
-    if missing:
-        raise ValueError(f"Session uses tools that are no longer available: {', '.join(missing)}")
-    registry = ToolRegistry([available[name] for name in tool_names])
-    system_prompt = DEFAULT_SYSTEM_PROMPT if tool_names else CHAT_SYSTEM_PROMPT
-    return registry, system_prompt
 
 
 def _build_mcp_specs(
@@ -715,21 +647,16 @@ def _build_loop(
         base_url=config.base_url,
         temperature=config.temperature,
     )
-    registry, system_prompt = build_session_setup(
-        tool_names,
-        config=config,
-        extra_tools=extra_tools,
-    )
-    reviewer = AutoReviewer(provider.with_temperature(0.0))
-    gatekeeper = Gatekeeper(config.policy, approval_callback=ui.approve, reviewer=reviewer)
-    return AgentLoop(
+    return create_agent_loop(
         provider=provider,
         store=store,
-        registry=registry,
-        gatekeeper=gatekeeper,
-        workspace=workspace,
         config=config,
-        system_prompt=system_prompt,
+        workspace=workspace,
+        extra_tools=extra_tools or (),
+        session_tool_names=tool_names,
+        strict_tools=True,
+        approval_callback=ui.approve,
+        enable_reviewer=True,
     )
 
 

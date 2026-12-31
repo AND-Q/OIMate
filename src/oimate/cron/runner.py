@@ -12,7 +12,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from oimate.config import Config, PolicyConfig
-from oimate.core.context import DEFAULT_SYSTEM_PROMPT
+from oimate.core.factory import build_default_registry, create_agent_loop
 from oimate.core.loop import AgentLoop, TurnDoneEvent, TurnErrorEvent
 from oimate.cron.store import (
     DEFAULT_CRON_MAX_STEPS,
@@ -27,8 +27,6 @@ from oimate.cron.store import (
     lock_path_for_job,
     single_line_preview,
 )
-from oimate.policy.gatekeeper import Gatekeeper
-from oimate.policy.reviewer import AutoReviewer
 from oimate.providers.base import ModelAdapter, TokenUsage
 from oimate.session.events import AssistantMessageEvent, SessionEvent, utc_now_iso
 from oimate.session.store import SessionStore
@@ -71,7 +69,7 @@ class CronRunner:
         *,
         config: Config,
         provider_factory: ProviderFactory,
-        registry_factory: RegistryFactory,
+        registry_factory: RegistryFactory = build_default_registry,
         mcp_tools_factory: McpToolsContextFactory | None = None,
     ) -> None:
         self.config = config
@@ -191,31 +189,17 @@ class CronRunner:
                 try:
                     async with mcp_cm as mcp_tools:
                         provider = self._provider_factory(job_config)
-                        base_registry = self._registry_factory(job_config)
-                        builtin_tools = base_registry.all_sorted()
-                        builtin_names = {tool.name for tool in builtin_tools}
-                        extra_unique = [t for t in mcp_tools if t.name not in builtin_names]
-                        registry = ToolRegistry([*builtin_tools, *extra_unique])
-
                         # 无人值守绝不传人工回调；仅在显式配置 approval_mode="auto" 时挂载审查模型
-                        reviewer = (
-                            AutoReviewer(provider.with_temperature(0.0))
-                            if job_policy.approval_mode == "auto"
-                            else None
-                        )
-                        gatekeeper = Gatekeeper(
-                            job_policy,
-                            approval_callback=None,
-                            reviewer=reviewer,
-                        )
-                        loop = AgentLoop(
+                        loop = create_agent_loop(
                             provider=provider,
                             store=store,
-                            registry=registry,
-                            gatekeeper=gatekeeper,
-                            workspace=workspace,
                             config=job_config,
-                            system_prompt=DEFAULT_SYSTEM_PROMPT,
+                            workspace=workspace,
+                            base_registry=self._registry_factory(job_config),
+                            extra_tools=mcp_tools,
+                            policy=job_policy,
+                            approval_callback=None,
+                            enable_reviewer=(job_policy.approval_mode == "auto"),
                             session_kind="scheduled",
                             scheduled_job=job.name,
                         )

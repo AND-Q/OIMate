@@ -1589,3 +1589,117 @@ def test_layer_dependency_boundaries() -> None:
         assert_no_forbidden_imports(
             src_root / layer_dir, l3 + ui_libs, "L2 zero-L3/UI boundary"
         )
+
+
+def test_core_factory_assembly_mcp_dedup_history_restore_and_reviewer(tmp_path: Path) -> None:
+    """验证 core/factory 统一装配：内置工具防覆盖、历史工具集还原与零温度审查器绑定"""
+    from typing import Any
+
+    from oimate.config import PolicyConfig
+    from oimate.core.context import CHAT_SYSTEM_PROMPT, DEFAULT_SYSTEM_PROMPT
+    from oimate.core.factory import (
+        build_gatekeeper,
+        build_session_registry,
+        create_agent_loop,
+    )
+
+    class _FakeExtraTool:
+        def __init__(self, name: str) -> None:
+            self.name = name
+            self.description = f"extra {name}"
+            self.parameters = {"type": "object", "properties": {}}
+            self.risk_level = "read"
+
+        async def execute(self, args: dict[str, Any], ctx: Any) -> Any:
+            return ToolResult(output=self.name)
+
+    class _TempAwareProvider(MockModelAdapter):
+        def __init__(self) -> None:
+            super().__init__([])
+            self.temp_calls: list[float | None] = []
+
+        def with_temperature(self, temperature: float | None) -> _TempAwareProvider:
+            self.temp_calls.append(temperature)
+            return self
+
+    base = ToolRegistry([ReadFileTool(), ShellTool()])
+    dup_read = _FakeExtraTool("read_file")
+    mcp_tool = _FakeExtraTool("mcp__demo__ping")
+
+    # 1. 同名外部工具不覆盖内置工具，唯一外部工具正常并入
+    merged = build_session_registry(base, extra_tools=[dup_read, mcp_tool])
+    assert merged.names() == ["mcp__demo__ping", "read_file", "shell"]
+    assert isinstance(merged.get("read_file"), ReadFileTool)
+
+    # 2. 空 tool_names 表示 chat 会话；非空历史列表按原名单还原；strict 模式遇缺失报错
+    assert build_session_registry(base, extra_tools=[mcp_tool], session_tool_names=[]).names() == []
+    restored = build_session_registry(
+        base,
+        extra_tools=[mcp_tool],
+        session_tool_names=["read_file"],
+    )
+    assert restored.names() == ["read_file"]
+    with pytest.raises(ValueError, match="no_such_tool"):
+        build_session_registry(base, session_tool_names=["read_file", "no_such_tool"], strict=True)
+
+    # 3. build_gatekeeper 统一调用 with_temperature(0.0) 构造审查器
+    provider = _TempAwareProvider()
+    gk_with_rev = build_gatekeeper(
+        PolicyConfig(approval_mode="manual"),
+        provider=provider,
+        approval_mode="auto",
+        enable_reviewer=True,
+    )
+    assert gk_with_rev.approval_mode == "auto"
+    assert gk_with_rev._reviewer is not None
+    assert provider.temp_calls == [0.0]
+
+    gk_no_rev = build_gatekeeper(
+        PolicyConfig(approval_mode="auto"),
+        provider=provider,
+        enable_reviewer=False,
+    )
+    assert gk_no_rev._reviewer is None
+
+    # 4. create_agent_loop 自动按 SessionStartEvent.tool_names 还原历史工具集保 Prefix Cache
+    cfg = Config(oimate_home=tmp_path / ".oimate")
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    with SessionStore.create(cfg.sessions_dir) as store:
+        first_loop = create_agent_loop(
+            provider=provider,
+            store=store,
+            config=cfg,
+            workspace=ws,
+            base_registry=ToolRegistry([ReadFileTool()]),
+        )
+        start_ev = first_loop.ensure_started()
+        assert start_ev.tool_names == ["read_file"]
+        assert start_ev.system_prompt == DEFAULT_SYSTEM_PROMPT
+
+        # 恢复同一会话时即使当前多了 shell 与 mcp 工具，仍还原为原 ["read_file"]
+        resumed_loop = create_agent_loop(
+            provider=provider,
+            store=store,
+            config=cfg,
+            workspace=ws,
+            base_registry=base,
+            extra_tools=[mcp_tool],
+        )
+        assert resumed_loop.registry.names() == ["read_file"]
+        assert resumed_loop.active_prefix_hash() == start_ev.prefix_hash
+
+    # 5. 纯对话会话自动使用 CHAT_SYSTEM_PROMPT 且不挂载工具
+    with SessionStore.create(cfg.sessions_dir) as chat_store:
+        chat_loop = create_agent_loop(
+            provider=provider,
+            store=chat_store,
+            config=cfg,
+            workspace=ws,
+            base_registry=base,
+            session_tool_names=(),
+            enable_reviewer=False,
+        )
+        chat_start = chat_loop.ensure_started()
+        assert chat_loop.registry.names() == []
+        assert chat_start.system_prompt == CHAT_SYSTEM_PROMPT
