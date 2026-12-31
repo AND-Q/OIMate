@@ -35,7 +35,7 @@ This file provides guidance to coding agents when working with code in this repo
 ## 6. 重要约定
 - **Git 提交**
   - 仅在用户明确要求时创建提交。
-  - 格式：`<type>: <中文描述>`；允许的类型：`feat`、`fix`、`refactor`、`chore`、`docs`、`test`、`perf`、`build`、`ci`、`style`、`revert`。
+  - 格式：`<type>(<scope>): <中文描述>`（明确属于单一模块时填写小写英文 `scope`，跨模块或通用改动可省略为 `<type>: <中文描述>`）；允许的类型：`feat`、`fix`、`refactor`、`chore`、`docs`、`test`、`perf`、`build`、`ci`、`style`、`revert`。
   - 每个提交只包含一项独立且完整的变更。
   - 提交说明和 PR 描述中禁止添加 `Co-Authored-By` 等 AI 或工具署名。
 - **代码注释**
