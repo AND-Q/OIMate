@@ -21,6 +21,79 @@ from oimate.gateway.daemon import (
 
 # 飞书文本消息里 @ 提及占位符（如 @_user_1）的清洗正则
 _FEISHU_AT_PLACEHOLDER_RE = re.compile(r"@_user_\d+\s*")
+_LONE_SURROGATE_RE = re.compile(r"[\ud800-\udfff]")
+_FENCE_OPEN_RE = re.compile(r"^[ \t]*(`{3,}|~{3,})")
+_INLINE_CODE_RE = re.compile(r"(`+)(.+?)\1")
+_MD_IMAGE_RE = re.compile(r"!\[([^\]]*)\]\(([^)\r\n]+)\)")
+_FEISHU_IMG_KEY_RE = re.compile(r"^img_[A-Za-z0-9_-]+$")
+
+
+def _strip_lone_surrogates(text: str) -> str:
+    """将孤立 UTF-16 代理字符替换为 U+FFFD，防止飞书接口 UTF-8 序列化失败"""
+    return _LONE_SURROGATE_RE.sub("\ufffd", text)
+
+
+def _rewrite_images_in_plain_segment(segment: str) -> str:
+    """将普通文本段中的非飞书 img_key 图片语法降级为普通链接，防止飞书卡片报 230099/11310"""
+
+    def _replace(match: re.Match[str]) -> str:
+        alt = match.group(1)
+        inner = match.group(2).strip()
+        target = inner.split(None, 1)[0] if inner else ""
+        if _FEISHU_IMG_KEY_RE.fullmatch(target):
+            return match.group(0)
+        label = alt.strip() or "image"
+        return f"[{label}]({inner})"
+
+    return _MD_IMAGE_RE.sub(_replace, segment)
+
+
+def _rewrite_images_outside_inline_code(line: str) -> str:
+    """保留单行反引号内代码原样，仅改写普通文本中的外部图片 Markdown"""
+    if "![" not in line:
+        return line
+    parts: list[str] = []
+    cursor = 0
+    for match in _INLINE_CODE_RE.finditer(line):
+        if match.start() > cursor:
+            parts.append(_rewrite_images_in_plain_segment(line[cursor : match.start()]))
+        parts.append(match.group(0))
+        cursor = match.end()
+    if cursor < len(line):
+        parts.append(_rewrite_images_in_plain_segment(line[cursor:]))
+    return "".join(parts)
+
+
+def sanitize_feishu_markdown(text: str) -> str:
+    """清洗飞书卡片 Markdown：跳过代码块（含未闭合围栏），将外链图片转为链接并清理孤立代理字符"""
+    cleaned = _strip_lone_surrogates(text)
+    if "![" not in cleaned:
+        return cleaned
+
+    out_lines: list[str] = []
+    fence_char: str | None = None
+    fence_len = 0
+    for line in cleaned.splitlines(keepends=True):
+        stripped = line.rstrip("\r\n")
+        if fence_char is None:
+            open_match = _FENCE_OPEN_RE.match(stripped)
+            if open_match is not None:
+                marker = open_match.group(1)
+                fence_char = marker[0]
+                fence_len = len(marker)
+                out_lines.append(line)
+                continue
+            out_lines.append(_rewrite_images_outside_inline_code(line))
+        else:
+            out_lines.append(line)
+            close_candidate = stripped.strip()
+            if (
+                len(close_candidate) >= fence_len
+                and set(close_candidate) == {fence_char}
+            ):
+                fence_char = None
+                fence_len = 0
+    return "".join(out_lines)
 
 
 def build_markdown_card(
@@ -31,17 +104,20 @@ def build_markdown_card(
     footer: str = "",
 ) -> dict[str, Any]:
     """构造飞书 Schema 2.0 Markdown 交互卡片（开启 update_multi 支持原地 PATCH 刷新）"""
+    safe_title = _strip_lone_surrogates(title)
+    safe_markdown = sanitize_feishu_markdown(markdown)
     elements: list[dict[str, Any]] = [
         {
             "tag": "markdown",
-            "content": markdown,
+            "content": safe_markdown,
         }
     ]
     if footer:
+        safe_footer = sanitize_feishu_markdown(footer)
         elements.append(
             {
                 "tag": "markdown",
-                "content": f"<font color='grey'>{footer}</font>",
+                "content": f"<font color='grey'>{safe_footer}</font>",
             }
         )
     return {
@@ -54,7 +130,7 @@ def build_markdown_card(
             "template": color,
             "title": {
                 "tag": "plain_text",
-                "content": title,
+                "content": safe_title,
             },
         },
         "body": {
@@ -71,10 +147,12 @@ def build_approval_card(
     footer: str = "",
 ) -> dict[str, Any]:
     """构造带「允许本次 / 拒绝」交互按钮的飞书 Schema 2.0 橙色审批卡片"""
+    safe_title = _strip_lone_surrogates(title)
+    safe_markdown = sanitize_feishu_markdown(markdown)
     elements: list[dict[str, Any]] = [
         {
             "tag": "markdown",
-            "content": markdown,
+            "content": safe_markdown,
         },
         {
             "tag": "column_set",
@@ -115,10 +193,11 @@ def build_approval_card(
         },
     ]
     if footer:
+        safe_footer = sanitize_feishu_markdown(footer)
         elements.append(
             {
                 "tag": "markdown",
-                "content": f"<font color='grey'>{footer}</font>",
+                "content": f"<font color='grey'>{safe_footer}</font>",
             }
         )
     return {
@@ -131,7 +210,7 @@ def build_approval_card(
             "template": "orange",
             "title": {
                 "tag": "plain_text",
-                "content": title,
+                "content": safe_title,
             },
         },
         "body": {
@@ -244,6 +323,71 @@ def build_card_action_response_dict(feedback: CardActionFeedback) -> dict[str, A
             ),
         }
     return resp
+
+
+def _stop_ws_worker(
+    ws_loop: asyncio.AbstractEventLoop,
+    ws_client: Any,
+    *,
+    disconnect_timeout_s: float = 1.5,
+) -> None:
+    """停机时先禁用 SDK 自动重连，限时主动断开连接并排空私有事件循环残留任务"""
+    if ws_client is not None:
+        with contextlib.suppress(Exception):
+            ws_client._auto_reconnect = False
+    if ws_loop.is_closed():
+        return
+
+    async def _graceful_stop() -> None:
+        try:
+            disconnect = getattr(ws_client, "_disconnect", None)
+            if callable(disconnect):
+                try:
+                    result = disconnect()
+                    if asyncio.iscoroutine(result):
+                        await asyncio.wait_for(result, timeout=disconnect_timeout_s)
+                except Exception:
+                    conn = getattr(ws_client, "_conn", None)
+                    transport = getattr(conn, "transport", None)
+                    abort = getattr(transport, "abort", None)
+                    if callable(abort):
+                        with contextlib.suppress(Exception):
+                            abort()
+            current = asyncio.current_task()
+            pending = [
+                t for t in asyncio.all_tasks(ws_loop) if t is not current and not t.done()
+            ]
+            for task in pending:
+                task.cancel()
+            if pending:
+                await asyncio.gather(*pending, return_exceptions=True)
+        finally:
+            ws_loop.stop()
+
+    def _schedule() -> None:
+        if ws_loop.is_closed():
+            return
+        ws_loop.create_task(_graceful_stop())
+
+    with contextlib.suppress(RuntimeError):
+        ws_loop.call_soon_threadsafe(_schedule)
+
+
+def _drain_and_close_ws_loop(ws_loop: asyncio.AbstractEventLoop) -> None:
+    """关闭私有事件循环前取消并排空残留协程，避免 Python 报未销毁任务警告"""
+    try:
+        if not ws_loop.is_closed():
+            pending = [t for t in asyncio.all_tasks(ws_loop) if not t.done()]
+            for task in pending:
+                task.cancel()
+            if pending:
+                with contextlib.suppress(Exception):
+                    ws_loop.run_until_complete(
+                        asyncio.gather(*pending, return_exceptions=True)
+                    )
+    finally:
+        with contextlib.suppress(Exception):
+            ws_loop.close()
 
 
 def _import_lark() -> Any:
@@ -494,11 +638,13 @@ class FeishuChannel:
                 worker_done = asyncio.Event()
                 worker_error: list[BaseException] = []
                 worker_loop_holder: list[asyncio.AbstractEventLoop] = []
+                worker_client_holder: list[Any] = []
 
                 def _ws_thread_main(
                     _done: asyncio.Event = worker_done,
                     _err: list[BaseException] = worker_error,
                     _holder: list[asyncio.AbstractEventLoop] = worker_loop_holder,
+                    _client_holder: list[Any] = worker_client_holder,
                 ) -> None:
                     ws_loop = asyncio.new_event_loop()
                     asyncio.set_event_loop(ws_loop)
@@ -513,6 +659,7 @@ class FeishuChannel:
                             log_level=lark.LogLevel.WARNING,
                             domain=domain_url,
                         )
+                        _client_holder.append(ws_client)
                         if hasattr(ws_client, "on_reconnecting"):
                             ws_client.on_reconnecting = lambda: self._log(
                                 "[feishu] WebSocket lost; SDK auto-reconnecting…"
@@ -545,8 +692,7 @@ class FeishuChannel:
                     except BaseException as exc:
                         _err.append(exc)
                     finally:
-                        with contextlib.suppress(Exception):
-                            ws_loop.close()
+                        _drain_and_close_ws_loop(ws_loop)
                         main_loop.call_soon_threadsafe(_done.set)
 
                 thread = threading.Thread(
@@ -577,8 +723,11 @@ class FeishuChannel:
 
                 if stop_event.is_set():
                     if worker_loop_holder:
-                        with contextlib.suppress(Exception):
-                            worker_loop_holder[0].call_soon_threadsafe(worker_loop_holder[0].stop)
+                        _stop_ws_worker(
+                            worker_loop_holder[0],
+                            worker_client_holder[0] if worker_client_holder else None,
+                        )
+                    await asyncio.to_thread(thread.join, 3.0)
                     break
 
                 # 若连接健康存活超过 60 秒后才偶发断线，重置退避时间避免后续永远慢重连

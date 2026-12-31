@@ -1013,6 +1013,118 @@ async def test_feishu_channel_capability_probe_rejects_incompatible_sdk(
         )
 
 
+def test_feishu_markdown_sanitization_protects_code_and_keeps_img_keys() -> None:
+    """飞书卡片应将外链图片转为普通链接，同时保留代码围栏、未闭合围栏、行内代码与飞书 img_key"""
+    from oimate.gateway.feishu import build_approval_card, sanitize_feishu_markdown
+
+    raw = (
+        "见图 ![架构图](https://example.com/arch.png) 与 ![](https://example.com/no-alt.jpg)\n"
+        "飞书内建图片保持原样：![logo](img_v3_02abc_123)\n"
+        "行内代码保持原样：`![keep](https://example.com/inline.png)`\n"
+        "```markdown\n"
+        "![inside-fence](https://example.com/fence.png)\n"
+        "```\n"
+        "~~~python\n"
+        "# 流式未闭合代码块同样不能被误改\n"
+        "![streaming](https://example.com/unclosed.png)\n"
+    )
+    cleaned = sanitize_feishu_markdown(raw + "孤立代理\ud800字符")
+    assert "[架构图](https://example.com/arch.png)" in cleaned
+    assert "![架构图]" not in cleaned
+    assert "[image](https://example.com/no-alt.jpg)" in cleaned
+    assert "![logo](img_v3_02abc_123)" in cleaned
+    assert "`![keep](https://example.com/inline.png)`" in cleaned
+    assert "![inside-fence](https://example.com/fence.png)" in cleaned
+    assert "![streaming](https://example.com/unclosed.png)" in cleaned
+    assert "\ud800" not in cleaned
+    assert "\ufffd" in cleaned
+
+    md_card = build_markdown_card(
+        title="标题\ud800",
+        markdown="![pic](https://example.com/a.png)",
+        footer="底部 ![f](https://example.com/f.png)",
+    )
+    assert md_card["header"]["title"]["content"] == "标题\ufffd"
+    assert md_card["body"]["elements"][0]["content"] == "[pic](https://example.com/a.png)"
+    assert "[f](https://example.com/f.png)" in md_card["body"]["elements"][1]["content"]
+
+    apr_card = build_approval_card(
+        approval_id="apr_1",
+        title="审批\ud800",
+        markdown="![pic](https://example.com/b.png)",
+    )
+    assert apr_card["header"]["title"]["content"] == "审批\ufffd"
+    assert apr_card["body"]["elements"][0]["content"] == "[pic](https://example.com/b.png)"
+
+
+async def test_feishu_ws_graceful_shutdown_disables_reconnect_and_drains_loop() -> None:
+    """停机辅助应先禁用 _auto_reconnect、主动断开（超时则 abort transport）并排空私有事件循环"""
+    import threading
+
+    from oimate.gateway.feishu import _drain_and_close_ws_loop, _stop_ws_worker
+
+    class _FakeTransport:
+        def __init__(self) -> None:
+            self.aborted = False
+
+        def abort(self) -> None:
+            self.aborted = True
+
+    class _FakeConn:
+        def __init__(self) -> None:
+            self.transport = _FakeTransport()
+
+    class _HangingWsClient:
+        def __init__(self) -> None:
+            self._auto_reconnect = True
+            self._conn = _FakeConn()
+            self.disconnect_called = False
+
+        async def _disconnect(self) -> None:
+            self.disconnect_called = True
+            await asyncio.sleep(10.0)
+
+    ws_client = _HangingWsClient()
+    ready = threading.Event()
+    loop_holder: list[asyncio.AbstractEventLoop] = []
+    bg_cancelled = False
+
+    def _worker() -> None:
+        nonlocal bg_cancelled
+        loop = asyncio.new_event_loop()
+        asyncio.set_event_loop(loop)
+        loop_holder.append(loop)
+
+        async def _bg() -> None:
+            nonlocal bg_cancelled
+            try:
+                await asyncio.sleep(60.0)
+            except asyncio.CancelledError:
+                bg_cancelled = True
+                raise
+
+        loop.create_task(_bg())
+        loop.call_soon(ready.set)
+        try:
+            loop.run_forever()
+        finally:
+            _drain_and_close_ws_loop(loop)
+
+    thread = threading.Thread(target=_worker, daemon=True)
+    thread.start()
+    assert ready.wait(timeout=2.0)
+
+    _stop_ws_worker(loop_holder[0], ws_client, disconnect_timeout_s=0.05)
+    await asyncio.to_thread(thread.join, 2.0)
+
+    assert not thread.is_alive()
+    assert ws_client._auto_reconnect is False
+    assert ws_client.disconnect_called is True
+    assert ws_client._conn.transport.aborted is True
+    assert bg_cancelled is True
+    assert loop_holder[0].is_closed()
+
+
 async def test_cron_manage_tool_supports_notify_flag(tmp_path: Path) -> None:
     """CronManageTool 应支持 notify 开关读写并落盘 jobs.toml"""
     ws = tmp_path / "ws"
