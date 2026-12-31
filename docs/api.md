@@ -253,7 +253,7 @@ Authorization: Bearer <OIMATE_API_TOKEN>
 - **成功响应头（`200 OK`）**：
   ```http
   Content-Type: text/event-stream; charset=utf-8
-  Cache-Control: no-cache
+  Cache-Control: no-cache, no-transform
   Connection: keep-alive
   X-Accel-Buffering: no
   ```

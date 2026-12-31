@@ -967,7 +967,7 @@ class ApiRuntime:
             _sse_stream(),
             media_type="text/event-stream; charset=utf-8",
             headers={
-                "Cache-Control": "no-cache",
+                "Cache-Control": "no-cache, no-transform",
                 "Connection": "keep-alive",
                 "X-Accel-Buffering": "no",
             },

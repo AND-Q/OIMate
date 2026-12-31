@@ -283,7 +283,7 @@ async def test_session_lifecycle_chat_and_agent_sse_stream(tmp_path: Path) -> No
         )
         assert r_turn.status_code == 200
         assert "text/event-stream" in r_turn.headers["content-type"]
-        assert r_turn.headers["cache-control"] == "no-cache"
+        assert r_turn.headers["cache-control"] == "no-cache, no-transform"
         assert r_turn.headers["x-accel-buffering"] == "no"
 
         frames = _parse_sse_frames(r_turn.text)
@@ -822,3 +822,141 @@ async def test_api_runtime_dedups_mcp_tools_and_preserves_session_tool_names(
     assert any(ev == "turn_done" for ev, _ in frames)
     assert [[t.name for t in req.tools] for req in provider2.recorded_requests] == [["read_file"]]
     assert reviewer_temps == [0.0]
+
+
+async def test_sse_headers_and_event_payload_contract(tmp_path: Path) -> None:
+    """锁死推送给 OI 客户端的 SSE 响应头（含 no-transform）与各核心事件帧字段契约"""
+    turns = [
+        MockTurn(
+            reasoning="先执行一条命令",
+            tool_calls=[ToolCall(id="call_sse_1", name="shell", arguments={"command": "echo ok"})],
+        ),
+        MockTurn(content="全部完成"),
+    ]
+    runtime, _ = _make_runtime(
+        tmp_path,
+        turns,
+        approval_mode="manual",
+    )
+    app = create_api_app(runtime)
+
+    # 先创建会话
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+        create_resp = await client.post(
+            "/v1/sessions",
+            json={"mode": "agent", "channel": "api", "approval_mode": "manual"},
+            headers=_auth_headers(),
+        )
+        assert create_resp.status_code == 201
+        session_id = create_resp.json()["session_id"]
+
+    # 用原生 ASGI 调用，同时采集响应头与逐帧事件
+    body_bytes = json.dumps({"message": "run echo"}).encode("utf-8")
+    scope = {
+        "type": "http",
+        "asgi": {"version": "3.0"},
+        "http_version": "1.1",
+        "method": "POST",
+        "scheme": "http",
+        "path": f"/v1/sessions/{session_id}/turns",
+        "raw_path": f"/v1/sessions/{session_id}/turns".encode("ascii"),
+        "query_string": b"",
+        "headers": [
+            (b"content-type", b"application/json"),
+            (b"content-length", str(len(body_bytes)).encode("ascii")),
+            (b"authorization", f"Bearer {_TEST_TOKEN}".encode("ascii")),
+        ],
+        "client": ("127.0.0.1", 0),
+        "server": ("test", 80),
+    }
+    sent_body = False
+    disconnect_event = asyncio.Event()
+
+    async def receive() -> dict[str, Any]:
+        nonlocal sent_body
+        if not sent_body:
+            sent_body = True
+            return {"type": "http.request", "body": body_bytes, "more_body": False}
+        await disconnect_event.wait()
+        return {"type": "http.disconnect"}
+
+    resp_headers: dict[str, str] = {}
+    chunk_queue: asyncio.Queue[str | None] = asyncio.Queue()
+
+    async def send(message: dict[str, Any]) -> None:
+        if message["type"] == "http.response.start":
+            for k, v in message.get("headers", []):
+                resp_headers[k.decode("latin-1").lower()] = v.decode("latin-1")
+        elif message["type"] == "http.response.body":
+            chunk = message.get("body", b"")
+            if chunk:
+                await chunk_queue.put(chunk.decode("utf-8"))
+            if not message.get("more_body", False):
+                await chunk_queue.put(None)
+
+    app_task = asyncio.create_task(app(scope, receive, send))
+    by_event: dict[str, list[dict[str, Any]]] = {}
+    buf = ""
+    try:
+        while True:
+            chunk = await chunk_queue.get()
+            if chunk is None:
+                break
+            buf += chunk
+            while "\n\n" in buf:
+                raw_frame, buf = buf.split("\n\n", 1)
+                for ev_name, ev_data in _parse_sse_frames(raw_frame + "\n\n"):
+                    by_event.setdefault(ev_name, []).append(ev_data)
+                    if ev_name == "approval_required":
+                        code, _ = runtime.submit_approval(
+                            session_id=session_id,
+                            approval_id=ev_data["approval_id"],
+                            approved=True,
+                        )
+                        assert code == 200
+    finally:
+        disconnect_event.set()
+        await app_task
+
+    # 1. 响应头契约：必须带 no-transform 防代理压缩缓冲与 X-Accel-Buffering: no
+    assert resp_headers.get("cache-control") == "no-cache, no-transform"
+    assert resp_headers.get("x-accel-buffering") == "no"
+    assert "text/event-stream" in resp_headers.get("content-type", "")
+
+    # 2. 各核心 SSE 事件载荷必填字段契约（防止字段改名破坏 OI 客户端）
+    expected_keys: dict[str, set[str]] = {
+        "turn_start": {"session_id", "turn_id", "mode", "approval_mode"},
+        "reasoning_delta": {"text"},
+        "tool_start": {"call_id", "tool_name", "arguments"},
+        "approval_required": {
+            "approval_id",
+            "call_id",
+            "tool_name",
+            "reason",
+            "reviewer_reason",
+            "arguments",
+            "timeout_s",
+        },
+        "tool_approval": {"call_id", "tool_name", "decision", "reason", "scope"},
+        "tool_finish": {
+            "call_id",
+            "tool_name",
+            "status",
+            "is_error",
+            "duration_ms",
+            "preview",
+            "artifact_path",
+            "subagent_session_id",
+            "subagent_label",
+            "subagent_steps",
+        },
+        "text_delta": {"text"},
+        "turn_done": {"steps", "stop_reason", "usage", "context"},
+    }
+    for ev_name, required_keys in expected_keys.items():
+        assert ev_name in by_event, f"Missing SSE event '{ev_name}'"
+        assert required_keys.issubset(by_event[ev_name][0].keys())
+    assert {"tokens", "window", "compact_threshold", "usage_ratio"}.issubset(
+        by_event["turn_done"][0]["context"].keys()
+    )
